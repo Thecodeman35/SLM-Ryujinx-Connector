@@ -1,0 +1,28 @@
+# .NET build output
+bin/
+obj/
+publish/
+publish-python/
+.vs/
+*.user
+*.suo
+*.pdb
+*.exe
+*.dll
+
+# Local configuration and credentials
+.env
+.env.*
+settings.json
+*.keys
+*.key
+*.pfx
+*.p12
+*.pem
+*.log
+
+# Game files
+*.nsp
+*.nsz
+*.xci
+*.xcz
