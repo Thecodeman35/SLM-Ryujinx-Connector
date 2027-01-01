@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish-python/**;publish/**</DefaultItemExcludes>
+    <FileVersion>43.0.0.0</FileVersion>
+    <Product>SLM Ryujinx Connector</Product>
+    <AssemblyTitle>SLM Ryujinx Connector</AssemblyTitle>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>SLMDesktopConnector.Build43</AssemblyName>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
