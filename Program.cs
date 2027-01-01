@@ -401,6 +401,57 @@ sealed class MainForm : Form
         {
             try { SavePreferences(); } catch (Exception ex) { status.Text = "Could not save path settings: " + ex.Message; }
         }
+        void BrowseGameFolder()
+        {
+            if (!folder.Enabled) return;
+            try
+            {
+                using var picker = new FolderBrowserDialog
+                {
+                    Description = "Select your game folder",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = true
+                };
+                string current = folder.Text.Trim();
+                if (Directory.Exists(current)) picker.SelectedPath = current;
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                folder.Text = picker.SelectedPath;
+                SavePathSettings();
+            }
+            catch (Exception ex) { status.Text = "Could not select game folder: " + ex.Message; }
+        }
+        void BrowseRyujinxExecutable()
+        {
+            if (!emulator.Enabled) return;
+            try
+            {
+                using var picker = new OpenFileDialog
+                {
+                    Title = "Select the Ryujinx executable",
+                    Filter = "Windows executables (*.exe)|*.exe|All files (*.*)|*.*",
+                    CheckFileExists = true,
+                    Multiselect = false
+                };
+                string current = emulator.Text.Trim();
+                if (File.Exists(current))
+                {
+                    picker.InitialDirectory = Path.GetDirectoryName(Path.GetFullPath(current));
+                    picker.FileName = Path.GetFileName(current);
+                }
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                emulator.Text = picker.FileName;
+                SavePathSettings();
+            }
+            catch (Exception ex) { status.Text = "Could not select Ryujinx executable: " + ex.Message; }
+        }
+        folder.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) BrowseGameFolder(); };
+        emulator.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) BrowseRyujinxExecutable(); };
+        folder.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; BrowseGameFolder(); } };
+        emulator.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; BrowseRyujinxExecutable(); } };
+        var pathTips = new ToolTip();
+        pathTips.SetToolTip(folder, "Click or press Enter to browse for the game folder.");
+        pathTips.SetToolTip(emulator, "Click or press Enter to browse for the Ryujinx executable.");
+        FormClosed += (_, _) => pathTips.Dispose();
         folder.Leave += (_, _) => SavePathSettings();
         emulator.Leave += (_, _) => SavePathSettings();
         themeButton.Click += (_, _) => {

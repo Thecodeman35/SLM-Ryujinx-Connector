@@ -41,7 +41,7 @@ The build publishes a self-contained Windows x64 application to `publish-python`
 ## Connect
 
 1. Enter your own SLMW server address and read-only API key, then select **Load catalog**.
-2. Set **Game folder** and the full **Ryujinx executable** path.
+2. Click the **Game folder** field to select a folder and the **Ryujinx executable** field to select the executable. You can also type paths directly or press Enter in either field to browse.
 3. Search the catalog and select a game. Choose the content option and select **Download game**, or drag the catalog entry to **Local games**.
 4. Select a local game and choose **Play game** to launch it in Ryujinx. Manage updates and DLC in Ryujinx separately.
 

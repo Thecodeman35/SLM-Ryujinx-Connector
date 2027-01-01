@@ -8,15 +8,15 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 
 # Verify that extraction replaced the source files as well as this script.
 $manifest = Join-Path $PSScriptRoot 'source-sha256.json'
-if (-not (Test-Path -LiteralPath $manifest)) { throw 'Build 43 source manifest missing. Extract the complete ZIP with overwrite enabled.' }
+if (-not (Test-Path -LiteralPath $manifest)) { throw 'Build 44 source manifest missing. Extract the complete ZIP with overwrite enabled.' }
 $hashes = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
 foreach ($entry in $hashes.PSObject.Properties) {
     $file = Join-Path $PSScriptRoot $entry.Name
-    if (-not (Test-Path -LiteralPath $file)) { throw "Build 43 source missing: $($entry.Name)" }
+    if (-not (Test-Path -LiteralPath $file)) { throw "Build 44 source missing: $($entry.Name)" }
     $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-    if ($actual -ne $entry.Value) { throw "Mixed source versions: $($entry.Name). Extract the complete Build 43 ZIP with overwrite enabled." }
+    if ($actual -ne $entry.Value) { throw "Mixed source versions: $($entry.Name). Extract the complete Build 44 ZIP with overwrite enabled." }
 }
-Write-Host 'Build 43 source files verified.'
+Write-Host 'Build 44 source files verified.'
 
 dotnet publish .\SLMDesktopConnector.csproj -c Release -r win-x64 --self-contained true --source https://api.nuget.org/v3/index.json -o .\publish-python
 if ($LASTEXITCODE -ne 0) { throw "Publish failed with exit code $LASTEXITCODE" }
@@ -56,10 +56,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not initialize pip in the private Python
 if ($LASTEXITCODE -ne 0) { throw 'Installing NSZ failed.' }
 & $python -I -c 'import nsz; assert callable(nsz.main)'
 if ($LASTEXITCODE -ne 0) { throw 'NSZ runtime import failed.' }
-$app = Join-Path $PSScriptRoot 'publish-python\SLMDesktopConnector.Build43.exe'
+$app = Join-Path $PSScriptRoot 'publish-python\SLMDesktopConnector.Build44.exe'
 if (-not (Test-Path -LiteralPath $app)) { throw "Published application missing: $app" }
 $version = (Get-Item -LiteralPath $app).VersionInfo.FileVersion
-if ($version -ne '43.0.0.0') { throw "Unexpected published application version: $version" }
-Write-Host "Published build 43 to $app"
+if ($version -ne '44.0.0.0') { throw "Unexpected published application version: $version" }
+Write-Host "Published build 44 to $app"
 Write-Host "File version: $version"
 if ($Launch) { Start-Process -FilePath $app -WorkingDirectory (Split-Path -Parent $app) }
