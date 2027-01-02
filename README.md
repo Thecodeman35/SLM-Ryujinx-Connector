@@ -1,6 +1,6 @@
-# SLM Ryujinx Connector
+# SLM Connector
 
-An independent Windows companion for Switch Library Manager Web (SLMW) and Ryujinx. This project is not an official release of either application.
+An independent Windows companion for Switch Library Manager Web (SLMW) and Ryujinx. This project is not an official release of either application. NUP support to be added soon.
 
 ## Features
 
