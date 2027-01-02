@@ -1,11 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <DefaultItemExcludes>$(DefaultItemExcludes);publish-python/**;publish/**</DefaultItemExcludes>
-    <FileVersion>44.0.0.0</FileVersion>
-    <Product>SLM Ryujinx Connector</Product>
-    <AssemblyTitle>SLM Ryujinx Connector</AssemblyTitle>
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish-python/**;publish/**;publish-release-clean/**;tests/**</DefaultItemExcludes>
+    <FileVersion>50.0.0.0</FileVersion>
+    <Product>SLM Connector</Product>
+    <AssemblyTitle>SLM Connector</AssemblyTitle>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>SLMDesktopConnector.Build44</AssemblyName>
+    <AssemblyName>SLM Connector</AssemblyName>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

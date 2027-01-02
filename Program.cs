@@ -40,13 +40,8 @@ sealed class MainForm : Form
     readonly RoundedButton themeButton = new() { Text = "Dark mode", AutoSize = true };
     readonly CheckBox showUpdates = new() { Text = "Show updates", Checked = true, AutoSize = true };
     readonly CheckBox showDlc = new() { Text = "Show DLC", Checked = true, AutoSize = true };
-    readonly RoundedButton languageButton = new() { Text = "Languages", AutoSize = true };
-    readonly ContextMenuStrip languageMenu = new();
-    readonly Dictionary<string, ToolStripMenuItem> languageItems = new();
-    readonly Dictionary<string, HashSet<string>> languageCache = new();
-    HashSet<string>? languageMatches;
-    CancellationTokenSource? languageOperation;
-    bool changingLanguages;
+    CancellationTokenSource? metadataOperation;
+    int catalogGeneration;
     readonly System.Windows.Forms.Timer scrollTimer = new() { Interval = 40 };
     Label? descriptionLabel;
     ScreenshotGallery? gallery;
@@ -90,6 +85,7 @@ sealed class MainForm : Form
     readonly PictureBox cover = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(28, 35, 43) };
     readonly RoundedSurface viewport = new() { Dock = DockStyle.Fill, Padding = new Padding(0) };
     readonly FlowLayoutPanel cards = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(8) };
+    readonly List<string> displayedInfoLines = new();
     readonly TreeView metadata = new() { Dock = DockStyle.Fill, HideSelection = false };
     readonly Label gameHeading = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
     CancellationTokenSource? artworkSelection;
@@ -124,7 +120,7 @@ sealed class MainForm : Form
         list.DrawMode = DrawMode.OwnerDrawFixed;
         list.ItemHeight = 82;
         list.DrawItem += DrawGame;
-        Text = "SLM Ryujinx Connector — build 43";
+        Text = "SLM Connector — build 50";
         Width = 1200; Height = 820; MinimumSize = new Size(850, 600);
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 6, ColumnCount = 1, Padding = new Padding(12) };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -200,30 +196,8 @@ sealed class MainForm : Form
         header.Controls.Add(right, 1, 0);
         root.Controls.Add(header, 0, 0);
         var filter = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        filter.Controls.AddRange(new Control[] { languageButton, showUpdates, showDlc });
+        filter.Controls.AddRange(new Control[] { showUpdates, showDlc });
         root.Controls.Add(filter, 0, 1);
-        foreach (var (code, name) in new (string, string)[] {
-            ("en","English"), ("de","German"), ("es","Spanish"), ("fr","French"), ("it","Italian"),
-            ("ja","Japanese"), ("ko","Korean"), ("nl","Dutch"), ("pl","Polish"), ("pt","Portuguese"),
-            ("ru","Russian"), ("th","Thai"), ("zh","Chinese"), ("zh-hans","Simplified Chinese"), ("zh-hant","Traditional Chinese") })
-        {
-            var item = new ToolStripMenuItem(name) { CheckOnClick = true };
-            languageItems[code] = item;
-            languageMenu.Items.Add(item);
-        }
-        languageMenu.Items.Insert(0, new ToolStripLabel("Match any checked language"));
-        var clearLanguages = new ToolStripMenuItem("Clear language filters");
-        clearLanguages.Click += (_, _) => { foreach (var item in languageItems.Values) item.Checked = false; };
-        languageMenu.Items.Add(new ToolStripSeparator());
-        languageMenu.Items.Add(clearLanguages);
-        languageButton.Click += (_, _) => languageMenu.Show(languageButton, new Point(0, languageButton.Height));
-        languageMenu.Closing += (_, e) => {
-            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
-        };
-        languageMenu.Closed += async (_, _) => {
-            if (changingLanguages) return;
-            await RefreshLanguageFilter();
-        };
         showUpdates.CheckedChanged += (_, _) => ContentFiltersChanged();
         showDlc.CheckedChanged += (_, _) => ContentFiltersChanged();
         var split = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(1100, 500), SplitterDistance = 700 };
@@ -329,6 +303,36 @@ sealed class MainForm : Form
         pageArea.Controls.Add(metadata);
         viewport.Controls.Add(cards);
         pageArea.Controls.Add(viewport);
+        var infoMenu = new ContextMenuStrip();
+        var copyInfo = new ToolStripMenuItem("Copy info");
+        infoMenu.Items.Add(copyInfo);
+        var metadataMenu = new ContextMenuStrip();
+        var copyMetadata = new ToolStripMenuItem("Copy metadata");
+        metadataMenu.Items.Add(copyMetadata);
+        infoMenu.Opening += (_, e) => { if (DisplayedGame == null) e.Cancel = true; };
+        metadataMenu.Opening += (_, e) => { if (DisplayedGame == null) e.Cancel = true; };
+        copyInfo.Click += (_, _) => {
+            if (DisplayedGame is Game game)
+                CopyToClipboard(game.Name + Environment.NewLine + string.Join(Environment.NewLine, displayedInfoLines));
+        };
+        copyMetadata.Click += (_, _) => {
+            if (DisplayedGame is Game game)
+            {
+                var payload = new JsonObject {
+                    ["titleId"] = game.Id, ["displayName"] = game.Name, ["catalog"] = game.Data.DeepClone()
+                };
+                CopyToClipboard(payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            }
+        };
+        viewport.ContextMenuStrip = infoMenu;
+        cards.ContextMenuStrip = infoMenu;
+        metadata.ContextMenuStrip = metadataMenu;
+        cards.ControlAdded += (_, e) => {
+            if (e.Control == null) return;
+            e.Control.ContextMenuStrip = infoMenu;
+            foreach (Control child in e.Control.Controls) child.ContextMenuStrip = infoMenu;
+        };
+        FormClosed += (_, _) => { infoMenu.Dispose(); metadataMenu.Dispose(); };
         metadata.Visible = false;
         void SwitchPage(bool raw)
         {
@@ -357,7 +361,6 @@ sealed class MainForm : Form
             folder.Text = saved.Folder ?? folder.Text;
             emulator.Text = saved.Emulator ?? emulator.Text;
         }
-        changingLanguages = true;
         showUpdates.Checked = saved?.ShowUpdates ?? true;
         showDlc.Checked = saved?.ShowDlc ?? true;
         downloadMode.Items.AddRange(DownloadModes);
@@ -365,10 +368,6 @@ sealed class MainForm : Form
         if (downloadMode.SelectedIndex < 0) downloadMode.SelectedIndex = 3;
         remember.Checked = saved?.RememberApi ?? true;
         rememberConsole.Checked = saved?.RememberConsole ?? true;
-        var savedLanguages = (saved?.Languages ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var pair in languageItems) pair.Value.Checked = savedLanguages.Contains(pair.Key);
-        changingLanguages = false;
-        languageButton.Text = savedLanguages.Length == 0 ? "Languages" : $"Languages ({savedLanguages.Length})";
         update.Visible = showUpdates.Checked;
         dark = saved?.Dark ?? false;
         void SizeButtons(Control parent)
@@ -384,6 +383,24 @@ sealed class MainForm : Form
             }
         }
         SizeButtons(root);
+        downloadMode.FlatStyle = FlatStyle.Flat;
+        downloadMode.DrawMode = DrawMode.OwnerDrawFixed;
+        downloadMode.DrawItem += (_, e) => {
+            if (e.Bounds.Width <= 0 || e.Bounds.Height <= 0) return;
+            bool edit = (e.State & DrawItemState.ComboBoxEdit) != 0;
+            bool selected = !edit && (e.State & DrawItemState.Selected) != 0;
+            Color background = selected
+                ? (dark ? Color.FromArgb(79, 108, 128) : SystemColors.Highlight)
+                : (dark ? ListGray : SystemColors.Window);
+            Color foreground = selected ? Color.White : (dark ? SoftText : SystemColors.WindowText);
+            using var brush = new SolidBrush(background);
+            e.Graphics.FillRectangle(brush, e.Bounds);
+            string text = e.Index >= 0 && e.Index < downloadMode.Items.Count
+                ? downloadMode.GetItemText(downloadMode.Items[e.Index]) : downloadMode.Text;
+            TextRenderer.DrawText(e.Graphics, text, e.Font ?? Font, e.Bounds, foreground,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (!edit) e.DrawFocusRectangle();
+        };
         ApplyTheme();
         scrollTimer.Tick += (_, _) => ScrollDescription();
         cards.MouseWheel += (_, _) => StopAutoScroll();
@@ -635,11 +652,8 @@ sealed class MainForm : Form
         return surface;
     }
 
-    string[] SelectedLanguages() => languageItems.Where(p => p.Value.Checked).Select(p => p.Key).OrderBy(x => x).ToArray();
-
     void ContentFiltersChanged()
     {
-        if (changingLanguages) return;
         if (DisplayedGame is Game game)
         {
             pageCache.TryGetValue(game.Id, out var page);
@@ -650,75 +664,53 @@ sealed class MainForm : Form
     }
 
     void SavePreferences() => Preferences.Save(new Preferences(server.Text.Trim(), folder.Text.Trim(), emulator.Text.Trim(),
-        dark, true, showUpdates.Checked, showDlc.Checked, string.Join("|", SelectedLanguages()), downloadMode.SelectedItem?.ToString() ?? "All files", remember.Checked, rememberConsole.Checked));
+        dark, true, showUpdates.Checked, showDlc.Checked, "", downloadMode.SelectedItem?.ToString() ?? "All files", remember.Checked, rememberConsole.Checked));
 
-    async Task RefreshLanguageFilter()
+    async Task LoadLibraryMetadataInBackground(int generation)
     {
-        languageOperation?.Cancel();
-        languageOperation?.Dispose();
-        languageOperation = null;
-        var languages = SelectedLanguages();
-        languageMatches = null;
-        languageButton.Text = languages.Length == 0 ? "Languages" : $"Languages ({languages.Length})";
-        try { SavePreferences(); } catch (Exception ex) { status.Text = ex.Message; }
-        if (languages.Length == 0 || origin == null || games.Count == 0)
-        {
-            Filter();
-            return;
-        }
-        string keyValue = string.Join("|", languages);
-        if (languageCache.TryGetValue(keyValue, out var cached))
-        {
-            languageMatches = cached;
-            Filter();
-            status.Text = $"{cached.Count:N0} titles match the selected languages.";
-            return;
-        }
-        var current = new CancellationTokenSource();
-        languageOperation = current;
-        languageMatches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Filter();
+        var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        metadataOperation = cancellation;
         try
         {
-            var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int pageSize = 96;
-            for (int page = 1; page <= 1000; page++)
+            using var response = await Get("/export/library.json", cancellation.Token).ConfigureAwait(false);
+            using var stream = await response.Content.ReadAsStreamAsync(cancellation.Token).ConfigureAwait(false);
+            var rows = await JsonNode.ParseAsync(stream, cancellationToken: cancellation.Token).ConfigureAwait(false) as JsonArray
+                ?? throw new InvalidDataException("Unexpected library export format.");
+            var metadata = new Dictionary<string, GamePage>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows.OfType<JsonObject>())
             {
-                current.Token.ThrowIfCancellationRequested();
-                string query = $"/index.html?languages={Uri.EscapeDataString(keyValue)}&per_page={pageSize}&page={page}";
-                using var response = await Get(query, current.Token);
-                string html = await response.Content.ReadAsStringAsync(current.Token);
-                if (!html.Contains("library-head", StringComparison.OrdinalIgnoreCase))
-                    throw new Exception("SLM library filters are unavailable for this key or version.");
-                var ids = Regex.Matches(html, @"/title/([0-9a-fA-F]{16})\.html",
-                    RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2)).Select(m => m.Groups[1].Value)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                int before = matches.Count;
-                matches.UnionWith(ids);
-                status.Text = $"Checking SLM language filters, page {page} · {matches.Count:N0} matches…";
-                if (ids.Length < pageSize || matches.Count == before) break;
-                if (page == 1000) throw new Exception("Language filter exceeded the page limit.");
+                cancellation.Token.ThrowIfCancellationRequested();
+                string? id = row["id"]?.ToString();
+                if (id == null || !Regex.IsMatch(id, "^[0-9a-fA-F]{16}$")) continue;
+                var facts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (key, label) in new[] { ("region", "Region"), ("releaseDate", "Release date") })
+                    if (!string.IsNullOrWhiteSpace(row[key]?.ToString())) facts[label] = row[key]!.ToString();
+                metadata[id] = new GamePage(facts, null, new List<string>(), row["publisher"]?.ToString());
             }
-            if (current.IsCancellationRequested) return;
-            matches.IntersectWith(games.Select(g => g.Id));
-            languageCache[keyValue] = matches;
-            languageMatches = matches;
-            Filter();
-            status.Text = $"{matches.Count:N0} titles match any selected language.";
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(() => {
+                if (IsDisposed || generation != catalogGeneration) return;
+                pageCache.Clear();
+                foreach (var pair in metadata) pageCache[pair.Key] = pair.Value;
+                ShowDetails();
+            }));
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
+        catch (Exception)
         {
-            if (!current.IsCancellationRequested)
-            {
-                languageMatches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                Filter();
-                status.Text = "Language filter failed: " + SafeError(ex) + " Clear language selections to show all titles.";
-            }
+            // Optional metadata must never block catalog browsing.
         }
         finally
         {
-            if (ReferenceEquals(languageOperation, current)) { languageOperation = null; current.Dispose(); }
+            // The UI thread owns cancellation and disposal.
+            if (!IsDisposed && IsHandleCreated)
+            {
+                try { BeginInvoke(new Action(() => {
+                    if (ReferenceEquals(metadataOperation, cancellation)) metadataOperation = null;
+                    cancellation.Dispose();
+                })); }
+                catch (InvalidOperationException) { cancellation.Dispose(); }
+            }
+            else cancellation.Dispose();
         }
     }
 
@@ -742,7 +734,7 @@ sealed class MainForm : Form
                 control.BackColor = dark ? ListGray : SystemColors.Window;
             if (Equals(control.Tag, "inputSurface"))
             {
-                control.BackColor = dark ? Color.FromArgb(89, 100, 109) : Color.White;
+                control.BackColor = dark ? ListGray : SystemColors.Window;
                 foreach (Control child in control.Controls)
                 {
                     child.BackColor = control.BackColor;
@@ -754,8 +746,14 @@ sealed class MainForm : Form
             control.ForeColor = foreground;
             if (control is TextBox or ListBox or TreeView)
             {
-                control.BackColor = dark ? ListGray : Color.FromArgb(242, 244, 246);
+                control.BackColor = dark ? ListGray : SystemColors.Window;
                 control.ForeColor = dark ? SoftText : SystemColors.WindowText;
+            }
+            if (control is ComboBox combo)
+            {
+                combo.BackColor = dark ? ListGray : SystemColors.Window;
+                combo.ForeColor = dark ? SoftText : SystemColors.WindowText;
+                combo.Invalidate();
             }
             if (control is TextBox textBox) textBox.BorderStyle = BorderStyle.None;
             if (control is SoftProgress) control.BackColor = window;
@@ -851,7 +849,7 @@ sealed class MainForm : Form
         connect.Enabled = !busy; cancel.Enabled = busy;
         server.Enabled = key.Enabled = consoleKey.Enabled = folder.Enabled = remember.Enabled = rememberConsole.Enabled =
             forget.Enabled = forgetConsole.Enabled = receiveConsole.Enabled = inventoryConsole.Enabled = !busy;
-        list.Enabled = search.Enabled = languageButton.Enabled = downloadMode.Enabled = !busy;
+        list.Enabled = search.Enabled = downloadMode.Enabled = !busy;
         if (busy) download.Enabled = update.Enabled = bundle.Enabled = false;
         else ShowDetails();
     }
@@ -867,36 +865,39 @@ sealed class MainForm : Form
             if (string.IsNullOrWhiteSpace(key.Text)) throw new Exception("Enter a read-only API key.");
             origin = new Uri(u.GetLeftPart(UriPartial.Authority) + "/");
             token = key.Text.Trim();
-            languageOperation?.Cancel();
-            languageCache.Clear();
-            languageMatches = null;
+            metadataOperation?.Cancel();
+            int generation = ++catalogGeneration;
             pageCache.Clear();
             status.Text = "Loading catalog…";
-            using var response = await Get("/api/titles", operation.Token);
-            using var stream = await response.Content.ReadAsStreamAsync(operation.Token);
-            var obj = await JsonNode.ParseAsync(stream, cancellationToken: operation.Token) as JsonObject
+            using var catalogTimeout = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+            catalogTimeout.CancelAfter(TimeSpan.FromSeconds(90));
+            using var response = await Get("/api/titles", catalogTimeout.Token);
+            using var stream = await response.Content.ReadAsStreamAsync(catalogTimeout.Token);
+            var obj = await JsonNode.ParseAsync(stream, cancellationToken: catalogTimeout.Token) as JsonObject
                 ?? throw new Exception("Unexpected catalog format.");
             var loaded = new List<Game>();
             foreach (var item in obj)
             {
                 if (item.Value is not JsonObject data) continue;
                 var names = data["name"] as JsonObject;
-                string name = names?["en-US"]?.ToString() ?? names?["en-GB"]?.ToString() ?? item.Key;
+                string name = ConnectorRules.SelectName(names, item.Key);
                 loaded.Add(new Game(item.Key, name, data));
             }
             games = loaded.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
             Filter();
             _ = RefreshLocalInventory();
             status.Text = $"Loaded {games.Count:N0} titles.";
+            _ = LoadLibraryMetadataInBackground(generation);
             try { SavePreferences(); }
             catch (Exception ex) { status.Text += " Settings could not be saved: " + ex.Message; }
-            await RefreshLanguageFilter();
             if (remember.Checked)
             {
                 try { Credentials.Save(server.Text, token); status.Text += " Key saved in Windows Credential Manager."; }
                 catch (Exception ex) { status.Text += " Key could not be saved: " + ex.Message; }
             }
         }
+        catch (OperationCanceledException) when (!operation.IsCancellationRequested)
+        { status.Text = "Catalog request timed out. Check the SLM server and try again."; }
         catch (Exception ex) { status.Text = operation.IsCancellationRequested ? "Cancelled." : "Catalog failed: " + SafeError(ex); }
         finally { operation.Dispose(); operation = null; Busy(false); }
     }
@@ -979,11 +980,13 @@ sealed class MainForm : Form
             if (IsDisposed || operation != null) return;
             var selected = LocalGameActions.ConfirmDelete(this, game.Name, candidates, copies);
             if (selected.Count == 0) return;
-            var errors = await Task.Run(() => LocalGameActions.DeleteFiles(root, selected));
-            status.Text = errors.Count == 0 ? $"Deleted {selected.Count} file(s) for {game.Name}." :
-                $"Deleted {selected.Count - errors.Count} file(s); {errors.Count} failed.";
-            if (errors.Count > 0)
-                MessageBox.Show(this, string.Join(Environment.NewLine, errors), "Delete results", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            bool allSelected = selected.Count == candidates.Count;
+            var result = await Task.Run(() => LocalGameActions.DeleteFiles(root, selected, allSelected));
+            status.Text = $"Deleted {selected.Count - result.Errors.Count} file(s) for {game.Name}; " +
+                $"{result.FoldersRemoved} empty game folder(s) removed.";
+            if (result.Errors.Count > 0 || result.FolderWarnings.Count > 0)
+                MessageBox.Show(this, string.Join(Environment.NewLine, result.Errors.Concat(result.FolderWarnings)),
+                    "Delete results", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             await RefreshLocalInventory();
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Delete game files", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
@@ -1115,12 +1118,10 @@ sealed class MainForm : Form
     void Filter()
     {
         string q = search.Text.Trim();
-        bool useLanguages = SelectedLanguages().Length != 0;
         list.BeginUpdate();
         try {
             list.Items.Clear();
             foreach (var g in games.Where(g =>
-                (!useLanguages || languageMatches?.Contains(g.Id) == true) &&
                 (g.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || g.Id.Contains(q, StringComparison.OrdinalIgnoreCase))))
                 list.Items.Add(g);
         } finally { list.EndUpdate(); }
@@ -1185,8 +1186,15 @@ sealed class MainForm : Form
         return node.ToString();
     }
 
+    void CopyToClipboard(string text)
+    {
+        try { Clipboard.SetText(text); status.Text = "Copied to clipboard."; }
+        catch (System.Runtime.InteropServices.ExternalException) { status.Text = "Clipboard unavailable. Try copying again."; }
+    }
+
     void ShowCards(Game? game, GamePage? page = null)
     {
+        displayedInfoLines.Clear();
         scrollTimer.Stop();
         descriptionLabel = null;
         gallery = null;
@@ -1204,6 +1212,7 @@ sealed class MainForm : Form
             void Card(string label, string? value)
             {
                 if (string.IsNullOrWhiteSpace(value)) return;
+                displayedInfoLines.Add(label + ": " + value);
                 int cardWidth = Math.Min(Math.Max(140, cards.ClientSize.Width - 32),
                     label.Equals("Languages", StringComparison.OrdinalIgnoreCase) ? 350 : 200);
                 var valueSize = TextRenderer.MeasureText(value, Font, new Size(cardWidth - 18, int.MaxValue),
@@ -1284,10 +1293,11 @@ sealed class MainForm : Form
             var description = page?.Description ?? Field("description", "intro", "summary");
             if (string.IsNullOrWhiteSpace(description))
                 description = page == null
-                    ? (data.Count == 0 ? "No catalog details are available for this local game." : "Loading game page details from SLM…")
-                    : "No description available from this SLM game page.";
+                    ? (data.Count == 0 ? "No catalog details are available for this local game." : "Description is not included in the documented SLMW library export.")
+                    : "Description is not included in the documented SLMW library export.";
             if (!string.IsNullOrWhiteSpace(description))
             {
+                displayedInfoLines.Add("Description: " + description);
                 descriptionLabel = new Label {
                     Text = "Description" + Environment.NewLine + Environment.NewLine + description,
                     Width = Math.Max(140, cards.ClientSize.Width - 0 - 32),
@@ -1342,68 +1352,6 @@ sealed class MainForm : Form
         if (!strip.IsDisposed && loaded == 0) strip.Visible = false;
     }
 
-    static string HtmlText(string html)
-    {
-        string breaks = Regex.Replace(html, @"<br\s*/?>|</p>|</div>", "\n", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        string stripped = Regex.Replace(breaks, @"<[^>]+>", " ", RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-        return Regex.Replace(WebUtility.HtmlDecode(stripped), @"[^\S\r\n]+", " ").Trim();
-    }
-
-    async Task LoadGamePage(Game game, CancellationToken ct)
-    {
-        if (!Regex.IsMatch(game.Id, "^[0-9a-fA-F]{16}$") || origin == null) return;
-        try
-        {
-            if (!pageCache.TryGetValue(game.Id, out var page))
-            {
-                using var response = await Get($"/title/{game.Id}.html", ct);
-                string html = await response.Content.ReadAsStringAsync(ct);
-                if (html.Length > 8_000_000 || !html.Contains("title-hero", StringComparison.OrdinalIgnoreCase))
-                    throw new Exception("Game page unavailable.");
-                string? Element(string cls) {
-                    var m = Regex.Match(html, @"<(?<tag>p|a|dd)\b[^>]*class=""[^""]*\b" + cls + @"\b[^""]*""[^>]*>(?<body>.*?)</\k<tag>>",
-                        RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(2));
-                    return m.Success ? HtmlText(m.Groups["body"].Value) : null;
-                }
-                var facts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (Match m in Regex.Matches(html, @"<dt\b[^>]*class=""[^""]*fact-label[^""]*""[^>]*>(?<label>.*?)</dt>\s*<dd\b[^>]*>(?<value>.*?)</dd>",
-                    RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(2)))
-                {
-                    string label = HtmlText(m.Groups["label"].Value).Trim();
-                    string value = HtmlText(m.Groups["value"].Value).Trim();
-                    if (label.Length > 0 && value.Length > 0) facts[label] = value;
-                }
-                var shots = new List<string>();
-                foreach (Match m in Regex.Matches(html, @"<a\b[^>]*\bhref=""(?<src>[^""]+)""[^>]*>\s*<img\b(?=[^>]*class=""[^""]*title-screenshot[^""]*"")",
-                    RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(2)))
-                {
-                    if (Uri.TryCreate(origin, WebUtility.HtmlDecode(m.Groups["src"].Value), out var uri) &&
-                        (uri.Scheme == "https" || (uri.Scheme == "http" && uri.Authority == origin.Authority)))
-                        shots.Add(uri.AbsoluteUri);
-                }
-                if (shots.Count == 0)
-                foreach (Match m in Regex.Matches(html, @"<img\b(?=[^>]*class=""[^""]*title-screenshot[^""]*"")[^>]*\bsrc=""(?<src>[^""]+)""",
-                    RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(2)))
-                {
-                    if (Uri.TryCreate(origin, WebUtility.HtmlDecode(m.Groups["src"].Value), out var uri) &&
-                        (uri.Scheme == "https" || (uri.Scheme == "http" && uri.Authority == origin.Authority)))
-                        shots.Add(uri.AbsoluteUri);
-                }
-                page = new GamePage(facts, Element("title-description"), shots.Distinct().ToList(), Element("title-publisher-link"));
-                if (pageCache.Count >= 128) pageCache.Clear();
-                pageCache[game.Id] = page;
-            }
-            if (!ct.IsCancellationRequested && !IsDisposed && DisplayedGame?.Id == game.Id)
-                ShowCards(game, page);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception)
-        {
-            if (!ct.IsCancellationRequested && !IsDisposed && DisplayedGame?.Id == game.Id)
-                ShowCards(game, new GamePage(new(), "SLM's game page could not be read with this key or page format. Catalog information remains available.", new(), null));
-        }
-    }
-
     void SelectDetails(bool local)
     {
         if (showingLocal == local && ReferenceEquals(lastDisplayed, DisplayedGame)) return;
@@ -1422,12 +1370,8 @@ sealed class MainForm : Form
         pageSelection?.Cancel();
         pageSelection?.Dispose();
         pageSelection = null;
-        ShowCards(g);
-        if (g != null && g.Data.Count > 0 && origin != null)
-        {
-            pageSelection = new CancellationTokenSource();
-            _ = LoadGamePage(g, pageSelection.Token);
-        }
+        GamePage? page = g != null && pageCache.TryGetValue(g.Id, out var metadataPage) ? metadataPage : null;
+        ShowCards(g, page);
         metadata.BeginUpdate();
         try
         {
@@ -1454,6 +1398,19 @@ sealed class MainForm : Form
         update.Enabled = !showingLocal && showUpdates.Checked && g?.Data["latestUpdate"] is JsonObject && operation == null;
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    static extern bool GetDiskFreeSpaceExW(string directory, out ulong available, out ulong total, out ulong free);
+
+    static void EnsureFreeSpace(string directory, long expected)
+    {
+        if (expected <= 0) return;
+        if (!GetDiskFreeSpaceExW(Path.GetFullPath(directory), out ulong available, out _, out _))
+            throw new IOException("Cannot check free space for the destination.",
+                new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error()));
+        if (available < (ulong)expected) throw new IOException("Insufficient disk space.");
+    }
+
     static string FormatSize(long bytes) => $"{bytes / 1073741824.0:F2} GiB";
     static string SafeName(string value)
     {
@@ -1467,8 +1424,8 @@ sealed class MainForm : Form
     {
         if (data == null || string.IsNullOrWhiteSpace(data["downloadUrl"]?.ToString())) return null;
         string type = data["type"]?.ToString().ToLowerInvariant() ?? "";
-        if (type is not ("nsp" or "nsz" or "xci" or "xcz"))
-            throw new InvalidDataException("Unsupported file format for " + kind);
+        if (!ConnectorRules.SupportedFormat(type))
+            return null;
         return new GameDownload(data["downloadUrl"]!.ToString(), type, id, kind,
             data["version"]?.GetValue<int>() ?? 0, data["size"]?.GetValue<long>() ?? 0);
     }
@@ -1481,22 +1438,29 @@ sealed class MainForm : Form
         var ct = operation.Token;
         Busy(true);
         string? partial = null;
-        int saved = 0, skipped = 0;
+        int saved = 0, skipped = 0, unsupported = 0;
+        var received = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             var files = new List<GameDownload>();
             var baseFile = DownloadEntry(game.Data, game.Id, "base")
-                ?? throw new InvalidDataException("No base download is available.");
+                ?? throw new InvalidDataException("No supported base download is available (NSP, NSZ, XCI or XCZ required).");
             files.Add(baseFile);
             string updateId = ulong.TryParse(game.Id, System.Globalization.NumberStyles.HexNumber,
                 System.Globalization.CultureInfo.InvariantCulture, out var number)
                 ? (number | 0x800UL).ToString("X16") : game.Id;
-            if (downloadMode.SelectedIndex is 1 or 3 && DownloadEntry(game.Data["latestUpdate"] as JsonObject, updateId, "update") is { } updateFile)
-                files.Add(updateFile);
+            if (downloadMode.SelectedIndex is 1 or 3 && game.Data["latestUpdate"] is JsonObject updateData)
+            {
+                if (DownloadEntry(updateData, updateId, "update") is { } updateFile) files.Add(updateFile);
+                else unsupported++;
+            }
             if (downloadMode.SelectedIndex is 2 or 3 && game.Data["dlc"] is JsonObject dlcs)
                 foreach (var entry in dlcs.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+                    {
                     if (DownloadEntry(entry.Value as JsonObject, entry.Key, "dlc") is { } dlcFile)
                         files.Add(dlcFile);
+                    else unsupported++;
+                }
 
             string name = SafeName(game.Name);
             if (name.Length > 100) name = name[..100].TrimEnd(' ', '.');
@@ -1523,9 +1487,14 @@ sealed class MainForm : Form
                 progress.Value = 0;
                 using var response = await Get(file.Url, ct);
                 long expected = response.Content.Headers.ContentLength ?? file.Size;
-                var root = Path.GetPathRoot(directory);
-                if (root != null && expected > 0 && new DriveInfo(root).AvailableFreeSpace < expected)
-                    throw new IOException("Insufficient disk space.");
+                var disposition = response.Content.Headers.ContentDisposition;
+                string? identity = ConnectorRules.DownloadIdentity(disposition?.FileNameStar ?? disposition?.FileName, expected);
+                if (identity != null && received.Contains(identity))
+                {
+                    skipped++;
+                    continue;
+                }
+                EnsureFreeSpace(directory, expected);
                 partial = target + "." + Guid.NewGuid().ToString("N") + ".part";
                 using (var input = await response.Content.ReadAsStreamAsync(ct))
                 using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072, true))
@@ -1553,10 +1522,11 @@ sealed class MainForm : Form
                 await PlayableFiles.SaveAsync(partial, target, file.Type,
                     message => { status.Text = $"{game.Name} · {i + 1}/{files.Count} · {message}"; progress.Value = 0; }, ct, emulator.Text);
                 partial = null;
+                if (identity != null) received.Add(identity);
                 saved++;
             }
             progress.Value = 100;
-            status.Text = $"Download complete · {game.Name} · {saved} saved, {skipped} already present · {directory}";
+            status.Text = $"Download complete · {game.Name} · {saved} saved, {skipped} duplicate/already present, {unsupported} unsupported or unavailable · {directory}";
             _ = RefreshLocalInventory();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1601,8 +1571,7 @@ sealed class MainForm : Form
             if (File.Exists(dest)) throw new Exception("Destination already exists. Move it first to avoid overwriting.");
             using var response = await Get(path, operation.Token);
             expected = response.Content.Headers.ContentLength ?? expected;
-            var root = Path.GetPathRoot(dir);
-            if (root != null && new DriveInfo(root).AvailableFreeSpace < expected) throw new Exception("Insufficient disk space.");
+            EnsureFreeSpace(dir, expected);
             partial = dest + "." + Guid.NewGuid().ToString("N") + ".part";
             using var input = await response.Content.ReadAsStreamAsync(operation.Token);
             using var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072, true);
