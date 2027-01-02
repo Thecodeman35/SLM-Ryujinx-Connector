@@ -1,28 +1,28 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.RegularExpressions;
 
 namespace SLMDesktopConnector;
 
 sealed class ConsoleInventory : UserControl
 {
     readonly string server;
-    readonly string consoleKey;
-    readonly string folder;
+    readonly string inventoryKey;
+    readonly string switch2Folder, switch1Folder;
     readonly TextBox preview = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
     readonly RoundedButton report = new() { Text = "Update SLM inventory", AutoSize = false, Enabled = false };
     readonly RoundedButton scan = new() { Text = "Scan local games", AutoSize = false };
     readonly RoundedButton closePanel = new() { Text = "Close panel", AutoSize = false };
     readonly Label status = new() { AutoSize = true };
-    readonly List<InventoryItem> items = new();
-    record InventoryItem(string titleId, string type, int version);
+    InventorySnapshot? snapshot;
+    public bool IsReporting { get; private set; }
     public event EventHandler? CloseRequested;
 
-    public ConsoleInventory(string serverAddress, string initialFolder, bool dark, string key)
+    public ConsoleInventory(string serverAddress, string switch2Folder, string switch1Folder, bool dark, string key)
     {
         server = serverAddress.Trim().TrimEnd('/');
-        consoleKey = key.Trim();
-        folder = initialFolder.Trim();
+        inventoryKey = key.Trim();
+        this.switch2Folder = switch2Folder.Trim();
+        this.switch1Folder = switch1Folder.Trim();
         Dock = DockStyle.Fill;
         BackColor = dark ? Color.FromArgb(48, 53, 59) : SystemColors.Control;
         ForeColor = dark ? Color.FromArgb(211, 215, 220) : SystemColors.ControlText;
@@ -32,7 +32,9 @@ sealed class ConsoleInventory : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
-        layout.Controls.Add(new Label { Text = "Review local games before updating the SLM inventory for this console.", AutoSize = true }, 0, 0);
+        var header = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        header.Controls.Add(new Label { Text = "PC inventory — Switch 2 + Switch 1 (one console key)", AutoSize = true });
+        layout.Controls.Add(header, 0, 0);
         preview.BackColor = dark ? Color.FromArgb(25, 29, 34) : Color.White;
         preview.ForeColor = ForeColor;
         layout.Controls.Add(preview, 0, 1);
@@ -54,71 +56,56 @@ sealed class ConsoleInventory : UserControl
 
     void Scan()
     {
-        items.Clear();
+        snapshot = null;
         report.Enabled = false;
         try
         {
-            if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("Select an existing game folder.");
-            var lines = new List<string>();
-            var skippedFiles = new List<string>();
-            var seen = new HashSet<(string, string, int)>();
-            int skipped = 0;
-            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint,
-                IgnoreInaccessible = false };
-            foreach (var path in Directory.EnumerateFiles(folder, "*", options))
-            {
-                if (!new[] { ".nsp", ".nsz", ".xci", ".xcz" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)) continue;
-                string name = Path.GetFileName(path);
-                var idMatch = Regex.Match(name, @"\[([0-9a-fA-F]{16})\]", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-                var versionMatch = Regex.Match(name, @"\[v(\d+)\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-                if (!idMatch.Success) { skipped++; skippedFiles.Add($"{name} — missing bracketed 16-digit title ID"); continue; }
-                string id = idMatch.Groups[1].Value.ToUpperInvariant();
-                string type;
-                if (id.EndsWith("000", StringComparison.Ordinal)) type = "game";
-                else if (id.EndsWith("800", StringComparison.Ordinal)) type = "update";
-                else type = "dlc";
-                int version = 0;
-                if (versionMatch.Success && !int.TryParse(versionMatch.Groups[1].Value, out version)) { skipped++; skippedFiles.Add($"{name} — invalid version number"); continue; }
-                if (type != "game" && !versionMatch.Success) { skipped++; skippedFiles.Add($"{name} — missing bracketed numeric version"); continue; }
-                if (!seen.Add((id, type, version))) continue;
-                items.Add(new InventoryItem(id, type, version));
-                lines.Add($"{id}  {type}  v{version}  {name}");
-                if (items.Count > 5000) throw new InvalidOperationException("SLM accepts at most 5,000 inventory entries per report.");
-            }
-            if (skippedFiles.Count > 0)
-            {
-                lines.Add("");
-                lines.Add("SKIPPED FILES");
-                lines.AddRange(skippedFiles);
-            }
-            preview.Text = string.Join(Environment.NewLine, lines);
-            status.Text = $"{items.Count:N0} entries recognized; {skipped:N0} files skipped. Review before reporting.";
-            report.Enabled = items.Count > 0 && skipped == 0;
-            if (skipped > 0) status.Text += " Reporting blocked until unrecognized files are resolved.";
+            snapshot = InventoryScanner.Scan(switch2Folder, switch1Folder);
+            preview.Text = string.Join(Environment.NewLine, snapshot.Lines);
+            status.Text = Summary(snapshot) + ". Review before reporting.";
+            if (snapshot.Skipped > 0) status.Text += " Reporting blocked until unrecognized files are resolved.";
+            if (snapshot.Items.Count == 0) status.Text += " Empty inventory will not be submitted.";
+            report.Enabled = snapshot.CanReport && !string.IsNullOrWhiteSpace(inventoryKey);
         }
-        catch (Exception ex) { items.Clear(); preview.Clear(); status.Text = ex.Message; }
+        catch (Exception ex) { snapshot = null; preview.Clear(); status.Text = ex.Message; }
     }
+
+    static string Summary(InventorySnapshot value) =>
+        $"Switch 2: {value.Switch2Count:N0} | Switch 1: {value.Switch1Count:N0} | Total: {value.Items.Count:N0} | Skipped: {value.Skipped:N0}";
 
     async Task Report()
     {
-        if (items.Count == 0 || string.IsNullOrWhiteSpace(consoleKey)) { status.Text = "Enter the console key and scan first."; return; }
+        var current = snapshot;
+        if (IsReporting || current == null || !current.CanReport || string.IsNullOrWhiteSpace(inventoryKey))
+        { status.Text = "Scan both libraries and use the existing PC console key first."; return; }
         if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https") || uri.UserInfo.Length != 0)
         { status.Text = "Invalid SLM server address."; return; }
-        if (MessageBox.Show(this, "Replace this console's SLM inventory with the games, updates, and DLC found in the configured game folder?\n\nTitles are identified from file names. Verify the list is complete. Your local files will remain unchanged.",
-            "Update SLM inventory", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        report.Enabled = scan.Enabled = false;
+        // Refuse a partial/stale scan if either root changed between review and submission.
+        try
+        {
+            var fresh = InventoryScanner.Scan(switch2Folder, switch1Folder);
+            if (!fresh.CanReport || fresh.Switch2Count != current.Switch2Count || fresh.Switch1Count != current.Switch1Count ||
+                !fresh.Items.ToHashSet().SetEquals(current.Items))
+            { Scan(); status.Text += " Inventory changed; review again before updating."; return; }
+        }
+        catch (Exception ex) { snapshot = null; report.Enabled = false; status.Text = ex.Message; return; }
+        string emptyWarning = current.Switch2Count == 0 || current.Switch1Count == 0 ? "\n\nWARNING: one platform has zero recognized entries. Its previously reported entries will be removed." : "";
+        if (MessageBox.Show(this, $"Replace the entire inventory for this PC console key with the reviewed Switch 2 AND Switch 1 entries?\n\n{Summary(current)}{emptyWarning}\n\nEnsure this is the PC connector's own key, not a physical console key. Both configured game folders were scanned. Local files are not changed.",
+            "Update PC inventory in SLM", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        IsReporting = true;
+        report.Enabled = scan.Enabled = closePanel.Enabled = false;
         try
         {
             using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
             using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(uri, "/install/inventory"));
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", consoleKey);
-            request.Content = JsonContent.Create(new { items });
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", inventoryKey);
+            request.Content = JsonContent.Create(new { items = current.Items });
             using var response = await client.SendAsync(request);
             if (!response.IsSuccessStatusCode) { status.Text = $"SLM rejected the report (HTTP {(int)response.StatusCode})."; return; }
-            status.Text = "SLM accepted the inventory report.";
+            status.Text = "SLM accepted the combined PC inventory. " + Summary(current);
 
         }
         catch (Exception ex) { status.Text = "Report failed: " + ex.Message; }
-        finally { scan.Enabled = true; report.Enabled = items.Count > 0; }
+        finally { IsReporting = false; scan.Enabled = closePanel.Enabled = true; report.Enabled = snapshot?.CanReport == true; }
     }
 }

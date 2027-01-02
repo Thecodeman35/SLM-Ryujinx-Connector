@@ -12,6 +12,8 @@ static class PlayableFiles
         "xcz" => "xci",
         "nsp" => "nsp",
         "xci" => "xci",
+        "nup" => "nup",
+        "nx" => "nx",
         _ => throw new InvalidDataException("Unsupported game format.")
     };
 
@@ -20,7 +22,8 @@ static class PlayableFiles
         Action<string> status, CancellationToken ct, string? emulatorPath = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (format is "nsp" or "xci")
+        format = format.ToLowerInvariant();
+        if (format is "nsp" or "xci" or "nup" or "nx")
         {
             File.Move(downloaded, target, false);
             return;
@@ -66,9 +69,12 @@ static class PlayableFiles
                 throw;
             }
             string[] outputText = await Task.WhenAll(stdout, stderr);
-            string diagnostic = ConverterDiagnostic(string.Join(Environment.NewLine, outputText));
+            string combinedOutput = string.Join(Environment.NewLine, outputText);
+            string diagnostic = ConverterDiagnostic(combinedOutput);
+            if (ConnectorRules.IsCorrupted(combinedOutput))
+                throw new IOException("NSZ reported corrupted input. The converted file was discarded.");
             if (process.ExitCode != 0)
-                throw new IOException($"Build 43 NSZ Python runtime exited with code {process.ExitCode}. Runtime: {executable}. {diagnostic}");
+                throw new IOException($"NSZ Python runtime exited with code {process.ExitCode}. Runtime: {executable}. {diagnostic}");
             string[] results = Directory.GetFiles(output, "*." + NativeFormat(format), SearchOption.AllDirectories);
             if (results.Length != 1) throw new IOException($"NSZ converter produced {results.Length} output files. {diagnostic}");
             using (var stream = File.OpenRead(results[0]))

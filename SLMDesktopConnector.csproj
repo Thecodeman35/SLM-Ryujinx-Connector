@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <DefaultItemExcludes>$(DefaultItemExcludes);publish-python/**;publish/**;publish-release-clean/**;tests/**</DefaultItemExcludes>
-    <FileVersion>50.0.0.0</FileVersion>
+    <FileVersion>63.0.0.0</FileVersion>
     <Product>SLM Connector</Product>
     <AssemblyTitle>SLM Connector</AssemblyTitle>
     <DebugType>none</DebugType>

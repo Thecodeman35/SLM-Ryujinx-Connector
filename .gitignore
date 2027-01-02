@@ -10,7 +10,7 @@ publish-python/
 *.exe
 *.dll
 
-# Local configuration and credentials
+# Local configuration, credentials, and logs
 .env
 .env.*
 settings.json
@@ -20,9 +20,10 @@ settings.json
 *.p12
 *.pem
 *.log
-
-# Game files
 *.nsp
 *.nsz
 *.xci
 *.xcz
+*.nup
+*.nx
+publish-release-clean/

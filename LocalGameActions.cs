@@ -34,9 +34,9 @@ static class LocalGameActions
             foreach (string path in Directory.EnumerateFiles(directory))
             {
                 string ext = Path.GetExtension(path).ToLowerInvariant();
-                if (ext is not (".nsp" or ".nsz" or ".xci" or ".xcz")) continue;
+                if (ext is not (".nsp" or ".nsz" or ".xci" or ".xcz" or ".nup" or ".nx")) continue;
                 var match = Regex.Match(Path.GetFileName(path), @"\[([0-9A-Fa-f]{16})\]");
-                if (!match.Success || !match.Groups[1].Value.StartsWith(id[..^3], StringComparison.OrdinalIgnoreCase)) continue;
+                if (!match.Success || !ConnectorRules.IsRelatedId(id, match.Groups[1].Value)) continue;
                 if (SafeFile(root, path)) found.Add(Path.GetFullPath(path));
             }
         }
@@ -74,7 +74,7 @@ static class LocalGameActions
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(new Label { AutoSize = true, Text = "Select the files to delete. Related updates and DLC are unchecked by default.\nWindows may permanently delete files on network drives." }, 0, 0);
+        layout.Controls.Add(new Label { AutoSize = true, Text = "Select the files to delete. Related updates and DLC are unchecked by default.\nIf all are selected, empty game folders are removed. Network files may be permanently deleted." }, 0, 0);
         var list = new CheckedListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true, CheckOnClick = true };
         foreach (var file in files) list.Items.Add(file);
         var firstBase = copies.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
@@ -98,18 +98,55 @@ static class LocalGameActions
         return dialog.ShowDialog(owner) == DialogResult.OK ? list.CheckedItems.Cast<string>().ToList() : new List<string>();
     }
 
-    public static List<string> DeleteFiles(string root, List<string> files)
+    // Remove only the immediate game directory, and only when it is empty.
+    // Never remove the configured library root or follow reparse points.
+    static bool SafeDirectory(string root, string directory)
+    {
+        string baseDir = Path.GetFullPath(root);
+        string full = Path.GetFullPath(directory);
+        string relative = Path.GetRelativePath(baseDir, full);
+        if (relative == "." || relative == ".." || Path.IsPathRooted(relative) ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return false;
+        for (DirectoryInfo? dir = new DirectoryInfo(full); dir != null; dir = dir.Parent)
+        {
+            if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            if (string.Equals(dir.FullName.TrimEnd(Path.DirectorySeparatorChar),
+                baseDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    public static (List<string> Errors, List<string> FolderWarnings, int FoldersRemoved) DeleteFiles(
+        string root, List<string> files, bool allSelected)
     {
         var errors = new List<string>();
+        var folderWarnings = new List<string>();
+        int removed = 0;
         foreach (string path in files)
         {
             try
             {
                 if (!SafeFile(root, path)) throw new IOException("File is missing or outside the configured folder.");
-                FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+                FileSystem.DeleteFile(path, UIOption.AllDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+                if (File.Exists(path)) throw new IOException("File was not deleted.");
             }
             catch (Exception ex) { errors.Add(path + " — " + ex.Message); }
         }
-        return errors;
+        if (allSelected && errors.Count == 0)
+        {
+            foreach (string directory in files.Select(p => Path.GetDirectoryName(Path.GetFullPath(p))!)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (!SafeDirectory(root, directory)) continue;
+                    if (Directory.EnumerateFileSystemEntries(directory).Any()) continue;
+                    Directory.Delete(directory, recursive: false);
+                    removed++;
+                }
+                catch (Exception ex) { folderWarnings.Add(directory + " — " + ex.Message); }
+            }
+        }
+        return (errors, folderWarnings, removed);
     }
 }

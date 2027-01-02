@@ -8,13 +8,15 @@ namespace SLMDesktopConnector;
 sealed class PushReceiver : UserControl
 {
     record PushItem(string Id, string FileId, string Url, string Game, string TitleId,
-        string Kind, int Version, long Size, string Format, string Name, string From, string? Action);
+        string Kind, int Version, long Size, string Format, string Name, string From, string? Action, string? Console = null);
     record PushBatch(PushItem[] Items);
 
     readonly Uri origin;
     readonly string key;
-    readonly string? emulatorPath;
-    readonly TextBox destination = new() { Width = 480 };
+    readonly string? emulatorPath, switch2EmulatorPath;
+    readonly Func<string, bool?>? catalogPlatform;
+    readonly string switchFolder, switch2Folder;
+    readonly ComboBox route = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
     readonly ProgressBar transferProgress = new() { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, Height = 20 };
     readonly Label transferStatus = new() { AutoSize = true, Text = "Waiting to start" };
@@ -29,7 +31,7 @@ sealed class PushReceiver : UserControl
     CancellationTokenSource? transferCancellation;
     bool closing;
 
-    public PushReceiver(string server, string consoleKey, string initialFolder, bool dark, string? emulatorPath = null)
+    public PushReceiver(string server, string consoleKey, string initialFolder, bool dark, string? emulatorPath = null, string? switch2Folder = null, string? switch2EmulatorPath = null, Func<string, bool?>? catalogPlatform = null)
     {
         if (!Uri.TryCreate(server, UriKind.Absolute, out var address) ||
             (address.Scheme != "http" && address.Scheme != "https") || address.UserInfo.Length != 0)
@@ -37,6 +39,10 @@ sealed class PushReceiver : UserControl
         origin = new Uri(address.GetLeftPart(UriPartial.Authority) + "/");
         key = consoleKey.Trim();
         this.emulatorPath = emulatorPath;
+        this.switch2EmulatorPath = switch2EmulatorPath;
+        this.catalogPlatform = catalogPlatform;
+        switchFolder = initialFolder.Trim();
+        this.switch2Folder = (switch2Folder ?? "").Trim();
         windowColor = dark ? Color.FromArgb(48, 53, 59) : SystemColors.Control;
         textColor = dark ? Color.FromArgb(211, 215, 220) : SystemColors.ControlText;
         inputColor = dark ? Color.FromArgb(89, 100, 109) : Color.White;
@@ -51,8 +57,12 @@ sealed class PushReceiver : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
-        destination.Text = initialFolder;
-        layout.Controls.Add(new Label { Text = "SLM receiver · Destination: " + initialFolder, AutoSize = true }, 0, 0);
+        var routePanel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        routePanel.Controls.Add(new Label { Text = "SLM receiver · Destination", AutoSize = true });
+        route.Items.AddRange(new object[] { "Auto platform", "Switch 2 fallback", "Switch 1 fallback" });
+        route.SelectedIndex = 0;
+        routePanel.Controls.Add(route);
+        layout.Controls.Add(routePanel, 0, 0);
         var surface = new RoundedSurface { Dock = DockStyle.Fill, Padding = new Padding(12), BackColor = panelColor, Margin = new Padding(3, 8, 3, 8) };
         log.BackColor = panelColor;
         log.ForeColor = textColor;
@@ -119,7 +129,7 @@ sealed class PushReceiver : UserControl
         if (!Regex.IsMatch(item.Id ?? "", "^[0-9a-f]{32}$") ||
             !Regex.IsMatch(item.FileId ?? "", "^[0-9a-f]{16}$") ||
             item.Kind is not ("game" or "update" or "dlc") ||
-            item.Format is not ("nsp" or "nsz" or "xci" or "xcz") || item.Size <= 0 ||
+            !ConnectorRules.SupportedFormat(item.Format?.ToLowerInvariant() ?? "") || item.Size <= 0 ||
             !Uri.TryCreate(origin, item.Url, out var uri) || uri.Scheme != origin.Scheme ||
             uri.Authority != origin.Authority || uri.UserInfo.Length != 0 ||
             !(uri.AbsolutePath.StartsWith("/install/f/", StringComparison.Ordinal) ||
@@ -160,8 +170,8 @@ sealed class PushReceiver : UserControl
     async Task RunReceiver()
     {
         if (running != null) return;
-        string folder = destination.Text.Trim();
-        if (!Directory.Exists(folder)) { Log("Choose an existing destination folder first."); return; }
+        if (!Directory.Exists(switchFolder) && !Directory.Exists(switch2Folder))
+        { Log("Configure at least one existing game folder first."); return; }
         var cancellation = new CancellationTokenSource();
         running = cancellation;
         var ct = cancellation.Token;
@@ -198,6 +208,11 @@ sealed class PushReceiver : UserControl
                 {
                     ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrEmpty(item.Id) || !Regex.IsMatch(item.Id, "^[0-9a-f]{32}$")) continue;
+                    bool? platform = ConnectorRules.ResolvePlatform(item.Console, null)
+                        ?? catalogPlatform?.Invoke(item.TitleId ?? "")
+                        ?? ConnectorRules.ResolvePlatform(null, item.TitleId)
+                        ?? (route.SelectedIndex switch { 1 => (bool?)true, 2 => false, _ => null });
+                    string folder = "";
                     Uri? fileUri = null;
                     string? name = null;
                     bool accept = false;
@@ -205,6 +220,7 @@ sealed class PushReceiver : UserControl
                     {
                         try
                         {
+                            folder = ConnectorRules.GameDestination(platform, switchFolder, switch2Folder);
                             fileUri = FileUri(origin, item);
                             name = FileName(fileUri, item);
                             string gameDirectory = Path.Combine(folder, GameFolder(item.Game, item.TitleId));
@@ -213,7 +229,7 @@ sealed class PushReceiver : UserControl
                                 accept = MessageBox.Show(this, $"Receive {name}?\n\n{item.Size:N0} bytes\nDestination: {gameDirectory}",
                                     "SLM file request", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
                         }
-                        catch (InvalidDataException ex) { Log(ex.Message); }
+                        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException) { Log(ex.Message); }
                     }
                     else Log("Unsupported action declined: " + item.Action);
                     using var answer = await client.PostAsJsonAsync(new Uri(origin, "/install/push/answer"),
@@ -256,7 +272,7 @@ sealed class PushReceiver : UserControl
                         if (total != item.Size) throw new InvalidDataException($"Size mismatch: received {total:N0} of {item.Size:N0} bytes.");
                         copyToken.ThrowIfCancellationRequested();
                         await PlayableFiles.SaveAsync(temp, target, item.Format,
-                            message => { transferStatus.Text = message; transferProgress.Value = 0; }, copyToken, emulatorPath);
+                            message => { transferStatus.Text = message; transferProgress.Value = 0; }, copyToken, platform == true ? switch2EmulatorPath : emulatorPath);
                         transferProgress.Value = 1000;
                         transferStatus.Text = "Copy complete: " + target;
                         Log("Saved " + target);

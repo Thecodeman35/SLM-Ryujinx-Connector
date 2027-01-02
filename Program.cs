@@ -18,7 +18,7 @@ internal static class Program
     }
 }
 
-record Game(string Id, string Name, JsonObject Data)
+record Game(string Id, string Name, JsonObject Data, bool? LocalSwitch2 = null)
 {
     public override string ToString() => string.IsNullOrEmpty(Id) ? Name : $"{Name}  [{Id}]";
 }
@@ -38,36 +38,49 @@ sealed class ArtworkBox : PictureBox
 sealed class MainForm : Form
 {
     readonly RoundedButton themeButton = new() { Text = "Dark mode", AutoSize = true };
-    readonly CheckBox showUpdates = new() { Text = "Show updates", Checked = true, AutoSize = true };
-    readonly CheckBox showDlc = new() { Text = "Show DLC", Checked = true, AutoSize = true };
+    readonly CheckBox showSwitch2 = new() { Text = "Switch 2", Checked = true, AutoSize = true };
+    readonly CheckBox showSwitch1 = new() { Text = "Switch 1", Checked = true, AutoSize = true };
     CancellationTokenSource? metadataOperation;
     int catalogGeneration;
     readonly System.Windows.Forms.Timer scrollTimer = new() { Interval = 40 };
-    Label? descriptionLabel;
+    GameFactCard? descriptionCard;
     ScreenshotGallery? gallery;
     long scrollStarts;
     bool manualScroll;
     static readonly Color WindowGray = Color.FromArgb(48, 53, 59);
     static readonly Color ListGray = Color.FromArgb(66, 72, 79);
     static readonly Color DetailGray = Color.FromArgb(25, 29, 34);
-    static readonly Color CardGray = Color.FromArgb(70, 76, 83);
     static readonly Color SoftText = Color.FromArgb(211, 215, 220);
     bool dark;
-    readonly TextBox server = new() { Text = "http://localhost:3000", Width = 520 };
+    readonly TextBox server = new() { Text = "http://localhost:3000", Width = 260 };
     readonly RoundedButton launchSlm = new() { Text = "Open SLM", AutoSize = true };
     readonly RoundedButton openGamesFolder = new() { Text = "Open games folder", AutoSize = true };
-    readonly RoundedButton openRyujinxFolder = new() { Text = "Open Ryujinx folder", AutoSize = true };
-    readonly TextBox key = new() { UseSystemPasswordChar = true, Width = 520 };
+    readonly RoundedButton openRyujinxFolder = new() { Text = "Open emulator folder", AutoSize = true };
+    readonly TextBox key = new() { UseSystemPasswordChar = true, Width = 260 };
     readonly CheckBox remember = new() { Text = "Remember API key on this PC", Checked = true, AutoSize = true };
     readonly RoundedButton forget = new() { Text = "Forget API key", AutoSize = true };
-    readonly TextBox consoleKey = new() { UseSystemPasswordChar = true, Width = 520 };
+    readonly TextBox consoleKey = new() { UseSystemPasswordChar = true, Width = 260 };
     readonly CheckBox rememberConsole = new() { Text = "Remember console key on this PC", Checked = true, AutoSize = true };
     readonly RoundedButton receiveConsole = new() { Text = "Receive from SLM", AutoSize = true };
     readonly RoundedButton inventoryConsole = new() { Text = "Scan local games", AutoSize = true };
     readonly RoundedButton forgetConsole = new() { Text = "Forget SLM key", AutoSize = true };
-    readonly TextBox search = new() { Width = 480, PlaceholderText = "Search name or title ID" };
-    readonly TextBox folder = new() { Width = 320, Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SLMDesktopConnector", "Downloads") };
-    readonly TextBox emulator = new() { Width = 320, Text = "" };
+    readonly TextBox search = new() { Width = 260, PlaceholderText = "Search name or title ID" };
+    readonly TextBox folder = new() { Width = 160, Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SLMDesktopConnector", "Downloads") };
+    readonly TextBox emulator = new() { Width = 160, Text = "" };
+    readonly TextBox folder2 = new() { Width = 160, Text = "" };
+    readonly TextBox emulator2 = new() { Width = 160, Text = "" };
+    readonly RoundedButton openGames2 = new() { Text = "Open games folder", AutoSize = true };
+    readonly RoundedButton openEmulator2Folder = new() { Text = "Open emulator folder", AutoSize = true };
+    readonly RoundedButton launch2 = new() { Text = "Open emulator", AutoSize = true };
+    readonly RoundedButton inventory2 = new() { Text = "Scan local games", AutoSize = true };
+    readonly Dictionary<string, string> consoleById = new(StringComparer.OrdinalIgnoreCase);
+    bool? Platform(Game game) => game.LocalSwitch2 ??
+        ConnectorRules.ResolvePlatform(consoleById.GetValueOrDefault(game.Id), null) ??
+        ConnectorRules.ResolvePlatform(game.Data["console"]?.ToString(), game.Id);
+    bool IsSwitch2(Game game) => Platform(game) == true;
+    string LibraryKey(Game game) => Platform(game) is bool switch2
+        ? ConnectorRules.LibraryKey(game.Id, switch2) : "unknown:" + game.Id;
+    string DestinationFolder(bool? platform) => ConnectorRules.GameDestination(platform, folder.Text, folder2.Text);
     readonly RoundedListBox list = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     readonly RoundedListBox localList = new() { Dock = DockStyle.Fill, IntegralHeight = false, AllowDrop = true };
     readonly RoundedButton playLocal = new() { Text = "Play game", AutoSize = true, Enabled = false };
@@ -76,9 +89,14 @@ sealed class MainForm : Form
     bool deletingLocal;
     bool showingLocal;
     bool refreshingLocalSelection;
+    bool refreshingCatalogSelection;
+    // Keep the complete local inventory independent of what the UI displays.
+    List<Game> localGames = new();
+    int localUnidentified;
     Game? lastDisplayed;
     Game? DisplayedGame => showingLocal ? localList.SelectedItem as Game : list.SelectedItem as Game;
-    readonly Label localHeading = new() { Text = "Local games", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+    readonly Label localHeading = new() { Text = "Local games (0)", AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+    readonly Label catalogHeading = new() { Text = "SLM catalog (0)", TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     CancellationTokenSource? localScan;
     readonly System.Windows.Forms.Timer localScanDelay = new() { Interval = 700 };
     readonly ArtworkBox banner = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(32, 32, 32) };
@@ -91,7 +109,8 @@ sealed class MainForm : Form
     CancellationTokenSource? artworkSelection;
     CancellationTokenSource? pageSelection;
     readonly Dictionary<string, GamePage> pageCache = new();
-    record GamePage(Dictionary<string, string> Facts, string? Description, List<string> Screenshots, string? Publisher);
+    readonly Dictionary<string, GamePage> titlePageCache = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> titlePageNotes = new(StringComparer.OrdinalIgnoreCase);
     readonly Label details = new() { AutoSize = true, MaximumSize = new Size(820, 0) };
     readonly TextBox status = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
         Width = 800, Height = 44, BorderStyle = BorderStyle.None, TabStop = true };
@@ -103,7 +122,7 @@ sealed class MainForm : Form
     readonly RoundedButton update = new() { Text = "Download latest update", AutoSize = true };
     readonly RoundedButton bundle = new() { Text = "Download full ZIP", AutoSize = true };
     readonly RoundedButton cancel = new() { Text = "Cancel", AutoSize = true, Enabled = false };
-    readonly RoundedButton launch = new() { Text = "Open Ryujinx", AutoSize = true };
+    readonly RoundedButton launch = new() { Text = "Open emulator", AutoSize = true };
     readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
     readonly Dictionary<string, Bitmap?> artwork = new();
     readonly HashSet<string> pendingArtwork = new();
@@ -120,9 +139,9 @@ sealed class MainForm : Form
         list.DrawMode = DrawMode.OwnerDrawFixed;
         list.ItemHeight = 82;
         list.DrawItem += DrawGame;
-        Text = "SLM Connector — build 50";
-        Width = 1200; Height = 820; MinimumSize = new Size(850, 600);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 6, ColumnCount = 1, Padding = new Padding(12) };
+        Text = "SLM Connector — build 63";
+        Width = 1100; Height = 780; MinimumSize = new Size(850, 600);
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 6, ColumnCount = 1, Padding = new Padding(8) };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -137,6 +156,8 @@ sealed class MainForm : Form
         {
             if (activePanel is PushReceiver receiver && receiver.IsTransferring)
             { status.Text = "Stop the active transfer before closing the receiver."; return; }
+            if (activePanel is ConsoleInventory inventory && inventory.IsReporting)
+            { status.Text = "Wait for the PC inventory submission to finish."; return; }
             var old = activePanel;
             activePanel = null;
             inlinePanel.Controls.Clear();
@@ -157,70 +178,127 @@ sealed class MainForm : Form
         FormClosing += (_, e) => {
             if (activePanel is PushReceiver receiver && receiver.IsTransferring)
             { e.Cancel = true; status.Text = "Stop the active transfer before closing the connector."; }
+            if (activePanel is ConsoleInventory inventory && inventory.IsReporting)
+            { e.Cancel = true; status.Text = "Wait for the PC inventory submission to finish."; }
         };
-        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var settings = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 8, Margin = Padding.Empty };
-        settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (int i = 0; i < 8; i++) settings.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        void AddField(int row, string label, TextBox input, params Control[] buttons)
+        // Keep connection and platform settings side-by-side instead of stacking
+        // all twelve rows above the game browser.
+        int Scale(int px) => Math.Max(1, (int)Math.Round(px * DeviceDpi / 96.0));
+        root.RowStyles[0].SizeType = SizeType.Absolute;
+        root.RowStyles[0].Height = Scale(196);
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = false, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        TableLayoutPanel SettingsGrid(params int[] heights)
         {
-            var caption = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, TextAlign = ContentAlignment.MiddleLeft,
-                Margin = new Padding(5, 0, (int)Math.Round(14 * DeviceDpi / 96.0), 0) };
-            settings.Controls.Add(caption, 0, row);
-            var surface = InputSurface(input);
+            var grid = new TableLayoutPanel { AutoSize = false, Dock = DockStyle.Fill,
+                ColumnCount = 4, RowCount = heights.Length + 1, Margin = new Padding(0, 0, 5, 0) };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Scale(83)));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Scale(86)));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Scale(86)));
+            foreach (int height in heights) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Scale(height)));
+            // Absorb surplus height in a blank row, not the final input and buttons.
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            return grid;
+        }
+        var connectionSettings = SettingsGrid(20, 32, 32, 22, 32, 22, 32);
+        var platformSettings = SettingsGrid(20, 32, 32, 20, 32, 32);
+        var tips = new ToolTip();
+        FormClosed += (_, _) => tips.Dispose();
+        void CompactButton(RoundedButton button, string caption)
+        {
+            tips.SetToolTip(button, button.Text);
+            button.Text = caption;
+            button.AutoSize = false;
+            button.Margin = new Padding(2);
+            button.Dock = DockStyle.Fill;
+            button.Size = new Size(Scale(82), Scale(28));
+        }
+        CompactButton(launchSlm, "Open SLM");
+        CompactButton(forget, "Forget key");
+        CompactButton(connect, "Load catalog");
+        CompactButton(forgetConsole, "Forget key");
+        CompactButton(receiveConsole, "Receive");
+        foreach (var button in new[] { inventory2, inventoryConsole }) CompactButton(button, "Scan games");
+        foreach (var button in new[] { openGames2, openGamesFolder, openEmulator2Folder, openRyujinxFolder }) CompactButton(button, "Open folder");
+        foreach (var button in new[] { launch2, launch }) CompactButton(button, "Launch");
+        void AddField(TableLayoutPanel grid, int row, string label, TextBox input, params Control[] buttons)
+        {
+            var caption = new Label { Text = label, AutoEllipsis = true, Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(2, 0, 2, 0) };
+            grid.Controls.Add(caption, 0, row);
+            var surface = InputSurface(input, compact: true);
             surface.Dock = DockStyle.Fill;
-            settings.Controls.Add(surface, 1, row);
-            if (buttons.Length > 0)
-            {
-                var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-                actions.Controls.AddRange(buttons);
-                settings.Controls.Add(actions, 2, row);
-            }
+            grid.Controls.Add(surface, 1, row);
+            for (int i = 0; i < buttons.Length; i++) grid.Controls.Add(buttons[i], 2 + i, row);
         }
-        AddField(0, "SLM server", server, launchSlm);
-        AddField(1, "API Read-only key", key, forget, connect);
-        settings.Controls.Add(remember, 1, 2);
-        AddField(3, "SLM console key", consoleKey, forgetConsole, receiveConsole);
-        settings.Controls.Add(rememberConsole, 1, 4);
-        AddField(5, "Game folder", folder, inventoryConsole, openGamesFolder);
-        AddField(6, "Ryujinx executable", emulator, launch, openRyujinxFolder);
-        AddField(7, "Search", search);
-        header.Controls.Add(settings, 0, 0);
-        var right = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right, Margin = new Padding(12, 0, 0, 0) };
-        right.Controls.Add(themeButton);
-        header.Controls.Add(right, 1, 0);
-        root.Controls.Add(header, 0, 0);
-        var filter = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        filter.Controls.AddRange(new Control[] { showUpdates, showDlc });
-        root.Controls.Add(filter, 0, 1);
-        showUpdates.CheckedChanged += (_, _) => ContentFiltersChanged();
-        showDlc.CheckedChanged += (_, _) => ContentFiltersChanged();
-        var split = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(1100, 500), SplitterDistance = 700 };
-        var browsers = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(700, 500), SplitterDistance = 325 };
-        Control BrowserPane(string title, RoundedListBox contents, Label? heading = null, Control? footer = null)
+        void Heading(TableLayoutPanel grid, int row, string title)
         {
-            var pane = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = footer == null ? 2 : 3 };
-            pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            pane.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            if (footer != null) pane.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            pane.Controls.Add(heading ?? new Label { Text = title, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
-            var surface = new RoundedSurface { Dock = DockStyle.Fill, Padding = Padding.Empty, Tag = "listSurface" };
-            surface.Controls.Add(contents);
-            pane.Controls.Add(surface, 0, 1);
-            if (footer != null) pane.Controls.Add(footer, 0, 2);
-            return pane;
+            var label = new Label { Text = title, AutoEllipsis = true, Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold),
+                Margin = new Padding(2, 0, 2, 0) };
+            grid.Controls.Add(label, 0, row);
+            grid.SetColumnSpan(label, 4);
         }
+        void RememberRow(int row, CheckBox check, string caption)
+        {
+            tips.SetToolTip(check, check.Text);
+            check.Text = caption;
+            check.Margin = new Padding(3, 0, 0, 0);
+            connectionSettings.Controls.Add(check, 1, row);
+            connectionSettings.SetColumnSpan(check, 3);
+        }
+        Heading(connectionSettings, 0, "SLM Connection");
+        AddField(connectionSettings, 1, "SLM server", server, launchSlm);
+        AddField(connectionSettings, 2, "API key", key, forget, connect);
+        RememberRow(3, remember, "Remember API key");
+        AddField(connectionSettings, 4, "Console key", consoleKey, forgetConsole, receiveConsole);
+        RememberRow(5, rememberConsole, "Remember console key");
+        AddField(connectionSettings, 6, "Search", search);
+        Heading(platformSettings, 0, "Switch 2");
+        AddField(platformSettings, 1, "Game folder", folder2, inventory2, openGames2);
+        AddField(platformSettings, 2, "Emulator", emulator2, launch2, openEmulator2Folder);
+        Heading(platformSettings, 3, "Switch 1");
+        AddField(platformSettings, 4, "Game folder", folder, inventoryConsole, openGamesFolder);
+        AddField(platformSettings, 5, "Emulator", emulator, launch, openRyujinxFolder);
+        header.Controls.Add(connectionSettings, 0, 0);
+        header.Controls.Add(platformSettings, 1, 0);
+        root.Controls.Add(header, 0, 0);
+        var filter = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+        // The theme toggle no longer consumes a row above the workspace.
+        showSwitch2.Margin = showSwitch1.Margin = new Padding(4, 3, 8, 0);
+        filter.Controls.AddRange(new Control[] { showSwitch2, showSwitch1 });
+        root.Controls.Add(filter, 0, 1);
+        CompactButton(themeButton, "Dark mode");
+        // One clipped outer frame with full-height native splitters. The nested
+        // splitter lets the local and catalog panes resize independently, while
+        // the outside divider allocates space to the game inspector.
+        int dividerWidth = Scale(8);
+        int libraryMin = Scale(110);
+        var workspaceSurface = new RoundedSurface { Dock = DockStyle.Fill, Margin = Padding.Empty,
+            Padding = Padding.Empty, Tag = "workspaceSurface" };
+        var split = new WorkspaceSplitter { Dock = DockStyle.Fill, Size = new Size(Scale(1100), Scale(500)),
+            SplitterWidth = dividerWidth, SplitterDistance = Scale(630),
+            Panel1MinSize = libraryMin * 2 + dividerWidth, Panel2MinSize = Scale(210),
+            Margin = Padding.Empty, AccessibleName = "Resize libraries and game information" };
+        var browsers = new WorkspaceSplitter { Dock = DockStyle.Fill, Size = new Size(Scale(630), Scale(500)),
+            SplitterWidth = dividerWidth, SplitterDistance = Scale(295),
+            Panel1MinSize = libraryMin, Panel2MinSize = libraryMin,
+            Margin = Padding.Empty, AccessibleName = "Resize local library and SLM catalog" };
+        tips.SetToolTip(split, "Drag to resize the library columns and game information");
+        tips.SetToolTip(browsers, "Drag to resize the local library and SLM catalog");
+        list.JoinWorkspace();
+        localList.JoinWorkspace();
+        list.BorderStyle = localList.BorderStyle = BorderStyle.None;
         localList.DrawMode = DrawMode.OwnerDrawFixed;
         localList.ItemHeight = list.ItemHeight;
         localList.DrawItem += DrawGame;
-        var localActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        localActions.Controls.AddRange(new Control[] { playLocal, deleteLocal });
-        browsers.Panel1.Controls.Add(BrowserPane("Local games", localList, localHeading, localActions));
+        CompactButton(playLocal, "Play game");
+        CompactButton(deleteLocal, "Delete");
+        browsers.Panel1.Controls.Add(localList);
+        browsers.Panel2.Controls.Add(list);
         var localMenu = new ContextMenuStrip();
         var playMenu = new ToolStripMenuItem("Play game");
         var deleteMenu = new ToolStripMenuItem("Delete");
@@ -248,10 +326,9 @@ sealed class MainForm : Form
         playMenu.Click += (_, _) => PlayLocalGame();
         deleteLocal.Click += async (_, _) => await DeleteLocalGame();
         deleteMenu.Click += async (_, _) => await DeleteLocalGame();
-        browsers.Panel2.Controls.Add(BrowserPane("SLM catalog", list));
         split.Panel1.Controls.Add(browsers);
-        split.Panel1.Padding = new Padding(3);
-        split.Panel2.Padding = new Padding(3);
+        split.Panel1.Padding = split.Panel2.Padding = Padding.Empty;
+        browsers.Panel1.Padding = browsers.Panel2.Padding = Padding.Empty;
         Point? dragStart = null;
         Game? dragGame = null;
         list.MouseDown += (_, e) => {
@@ -278,7 +355,7 @@ sealed class MainForm : Form
                 games.FirstOrDefault(g => g.Id == id) is Game game)
                 BeginInvoke(new Action(() => { _ = DownloadGame(game); }));
         };
-        var discoverySurface = new RoundedSurface { Dock = DockStyle.Fill, Padding = new Padding(7), Tag = "detailSurface" };
+        var discoverySurface = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(3), Tag = "detailSurface" };
         var inspector = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(6), Tag = "detailSurface" };
         inspector.RowStyles.Add(new RowStyle(SizeType.Absolute, 245));
         inspector.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
@@ -289,6 +366,12 @@ sealed class MainForm : Form
         hero.Controls.Add(cover, 0, 0);
         hero.Controls.Add(banner, 1, 0);
         inspector.Controls.Add(hero, 0, 0);
+        void FitHero()
+        {
+            inspector.RowStyles[0].Height = Math.Clamp(inspector.ClientSize.Height * 0.38f, Scale(115), Scale(245));
+            hero.ColumnStyles[0].Width = Math.Clamp(hero.ClientSize.Width * 0.46f, Scale(95), Scale(240));
+        }
+        inspector.Resize += (_, _) => FitHero();
         gameHeading.Font = new Font(SystemFonts.DefaultFont.FontFamily, 16, FontStyle.Bold);
         gameHeading.TextAlign = ContentAlignment.MiddleLeft;
         inspector.Controls.Add(gameHeading, 0, 1);
@@ -298,6 +381,12 @@ sealed class MainForm : Form
         var pageButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var infoButton = new RoundedButton { Text = "Game information", AutoSize = true };
         var rawButton = new RoundedButton { Text = "All metadata", AutoSize = true };
+        foreach (var button in new[] { infoButton, rawButton })
+        {
+            CompactButton(button, button.Text);
+            button.Dock = DockStyle.None;
+            button.Size = new Size(Scale(122), Scale(28));
+        }
         pageButtons.Controls.AddRange(new Control[] { infoButton, rawButton });
         var pageArea = new RoundedSurface { Dock = DockStyle.Fill, Padding = new Padding(3), Tag = "detailSurface" };
         pageArea.Controls.Add(metadata);
@@ -319,7 +408,10 @@ sealed class MainForm : Form
             if (DisplayedGame is Game game)
             {
                 var payload = new JsonObject {
-                    ["titleId"] = game.Id, ["displayName"] = game.Name, ["catalog"] = game.Data.DeepClone()
+                    ["titleId"] = game.Id, ["displayName"] = game.Name, ["catalog"] = game.Data.DeepClone(),
+                    ["descriptionAvailable"] = !string.IsNullOrWhiteSpace(GetGamePage(game).Description),
+                    ["screenshotCount"] = GetGamePage(game).Screenshots.Count,
+                    ["titlePageStatus"] = titlePageNotes.GetValueOrDefault(game.Id) ?? (titlePageCache.ContainsKey(game.Id) ? "Read" : "Not requested")
                 };
                 CopyToClipboard(payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -347,34 +439,102 @@ sealed class MainForm : Form
         inspector.Controls.Add(pages, 0, 2);
         discoverySurface.Controls.Add(inspector);
         split.Panel2.Controls.Add(discoverySurface);
-        root.Controls.Add(split, 0, 2);
-        var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        workspaceSurface.Controls.Add(split);
+        // All headings live outside the single rounded workspace. Position
+        // them using the actual splitter widths, including after dragging.
+        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            Margin = Padding.Empty, Padding = Padding.Empty };
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, Scale(25)));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var headings = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var inspectorHeading = new Label { Text = "Game information", TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+        foreach (var label in new[] { localHeading, catalogHeading, inspectorHeading })
+        {
+            label.Padding = new Padding(Scale(6), 0, Scale(3), 0);
+            headings.Controls.Add(label);
+        }
+        void AlignHeadings()
+        {
+            int catalogX = browsers.Panel2.Left;
+            int infoX = split.Panel2.Left;
+            localHeading.SetBounds(0, 0, Math.Max(0, browsers.Panel1.Width), headings.Height);
+            catalogHeading.SetBounds(catalogX, 0, Math.Max(0, browsers.Panel2.Width), headings.Height);
+            inspectorHeading.SetBounds(infoX, 0, Math.Max(0, headings.Width - infoX), headings.Height);
+        }
+        headings.Resize += (_, _) => AlignHeadings();
+        split.SplitterMoved += (_, _) => AlignHeadings();
+        browsers.SplitterMoved += (_, _) => AlignHeadings();
+        split.Panel1.SizeChanged += (_, _) => AlignHeadings();
+        browsers.Panel1.SizeChanged += (_, _) => AlignHeadings();
+        browsers.Panel2.SizeChanged += (_, _) => AlignHeadings();
+        workspace.Controls.Add(headings, 0, 0);
+        workspace.Controls.Add(workspaceSurface, 0, 1);
+        root.Controls.Add(workspace, 0, 2);
+        Shown += (_, _) => AlignHeadings();
+        // Keep local and catalog actions outside the frame, so their buttons
+        // never shorten one of the three content panes.
+        var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
         actions.Controls.Add(details); actions.SetFlowBreak(details, true);
-        actions.Controls.AddRange(new Control[] { downloadMode, download, cancel });
+        CompactButton(download, "Download");
+        CompactButton(cancel, "Cancel");
+        foreach (var button in new[] { playLocal, deleteLocal, download, cancel })
+            button.Dock = DockStyle.None;
+        downloadMode.Margin = new Padding(2);
+        downloadMode.Anchor = AnchorStyles.None;
+        actions.Controls.AddRange(new Control[] { playLocal, deleteLocal, downloadMode, download, cancel });
         root.Controls.Add(actions, 0, 4);
-        var bottom = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
-        bottom.Controls.Add(progress); bottom.Controls.Add(status); root.Controls.Add(bottom, 0, 5);
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Scale(90)));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, Scale(24)));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, Scale(38)));
+        progress.Anchor = AnchorStyles.Left;
+        progress.Height = Scale(20);
+        status.Dock = DockStyle.Fill;
+        themeButton.Dock = DockStyle.None;
+        themeButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+        bottom.Controls.Add(progress, 0, 0);
+        bottom.Controls.Add(status, 0, 1);
+        bottom.Controls.Add(themeButton, 1, 1);
+        root.Controls.Add(bottom, 0, 5);
+        // Match the progress track to the actual left and right edges of
+        // the action buttons, even when DPI or the window size changes.
+        void AlignProgress()
+        {
+            int left = Math.Max(0, actions.Left + playLocal.Left - bottom.Left);
+            int right = new Control[] { playLocal, deleteLocal, downloadMode, download, cancel }.Max(c => c.Right);
+            int width = Math.Max(1, right - playLocal.Left);
+            var margin = new Padding(left, Scale(2), 0, Scale(2));
+            if (progress.Margin != margin) progress.Margin = margin;
+            if (progress.Width != width) progress.Width = width;
+        }
+        actions.Layout += (_, _) => AlignProgress();
+        cancel.LocationChanged += (_, _) => AlignProgress();
+        cancel.SizeChanged += (_, _) => AlignProgress();
+        bottom.LocationChanged += (_, _) => AlignProgress();
+        Shown += (_, _) => AlignProgress();
         var saved = Preferences.Load();
         if (saved != null)
         {
             server.Text = saved.Server ?? server.Text;
             folder.Text = saved.Folder ?? folder.Text;
             emulator.Text = saved.Emulator ?? emulator.Text;
+            folder2.Text = saved.Switch2Folder ?? "";
+            emulator2.Text = saved.Switch2Emulator ?? "";
         }
-        showUpdates.Checked = saved?.ShowUpdates ?? true;
-        showDlc.Checked = saved?.ShowDlc ?? true;
+        showSwitch2.Checked = saved?.ShowSwitch2 ?? true;
+        showSwitch1.Checked = saved?.ShowSwitch1 ?? true;
         downloadMode.Items.AddRange(DownloadModes);
         downloadMode.SelectedIndex = Array.IndexOf(DownloadModes, saved?.DownloadMode ?? "All files");
         if (downloadMode.SelectedIndex < 0) downloadMode.SelectedIndex = 3;
         remember.Checked = saved?.RememberApi ?? true;
         rememberConsole.Checked = saved?.RememberConsole ?? true;
-        update.Visible = showUpdates.Checked;
         dark = saved?.Dark ?? false;
         void SizeButtons(Control parent)
         {
             foreach (Control child in parent.Controls)
             {
-                if (child is RoundedButton button)
+                if (child is RoundedButton button && button.AutoSize)
                 {
                     button.AutoSize = false;
                     button.Size = new Size((int)Math.Round(146 * DeviceDpi / 96.0), UiMetrics.ControlHeight(DeviceDpi));
@@ -396,7 +556,7 @@ sealed class MainForm : Form
             using var brush = new SolidBrush(background);
             e.Graphics.FillRectangle(brush, e.Bounds);
             string text = e.Index >= 0 && e.Index < downloadMode.Items.Count
-                ? downloadMode.GetItemText(downloadMode.Items[e.Index]) : downloadMode.Text;
+                ? (downloadMode.GetItemText(downloadMode.Items[e.Index]) ?? "") : (downloadMode.Text ?? "");
             TextRenderer.DrawText(e.Graphics, text, e.Font ?? Font, e.Bounds, foreground,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (!edit) e.DrawFocusRectangle();
@@ -411,16 +571,15 @@ sealed class MainForm : Form
                 e.Control.MouseWheel += (_, _) => StopAutoScroll();
             }
         };
-        cards.Resize += (_, _) => ResizeDescription();
         viewport.Resize += (_, _) => ResizeViewport();
         viewport.MouseWheel += (_, e) => { StopAutoScroll(); MoveDetails(-e.Delta / 3); };
         void SavePathSettings()
         {
             try { SavePreferences(); } catch (Exception ex) { status.Text = "Could not save path settings: " + ex.Message; }
         }
-        void BrowseGameFolder()
+        void BrowseGameFolder(TextBox field)
         {
-            if (!folder.Enabled) return;
+            if (!field.Enabled) return;
             try
             {
                 using var picker = new FolderBrowserDialog
@@ -429,48 +588,49 @@ sealed class MainForm : Form
                     UseDescriptionForTitle = true,
                     ShowNewFolderButton = true
                 };
-                string current = folder.Text.Trim();
+                string current = field.Text.Trim();
                 if (Directory.Exists(current)) picker.SelectedPath = current;
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                folder.Text = picker.SelectedPath;
+                field.Text = picker.SelectedPath;
                 SavePathSettings();
             }
             catch (Exception ex) { status.Text = "Could not select game folder: " + ex.Message; }
         }
-        void BrowseRyujinxExecutable()
+        void BrowseEmulator(TextBox field)
         {
-            if (!emulator.Enabled) return;
+            if (!field.Enabled) return;
             try
             {
                 using var picker = new OpenFileDialog
                 {
-                    Title = "Select the Ryujinx executable",
+                    Title = "Select the emulator executable",
                     Filter = "Windows executables (*.exe)|*.exe|All files (*.*)|*.*",
                     CheckFileExists = true,
                     Multiselect = false
                 };
-                string current = emulator.Text.Trim();
+                string current = field.Text.Trim();
                 if (File.Exists(current))
                 {
                     picker.InitialDirectory = Path.GetDirectoryName(Path.GetFullPath(current));
                     picker.FileName = Path.GetFileName(current);
                 }
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                emulator.Text = picker.FileName;
+                field.Text = picker.FileName;
                 SavePathSettings();
             }
             catch (Exception ex) { status.Text = "Could not select Ryujinx executable: " + ex.Message; }
         }
-        folder.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) BrowseGameFolder(); };
-        emulator.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) BrowseRyujinxExecutable(); };
-        folder.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; BrowseGameFolder(); } };
-        emulator.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; BrowseRyujinxExecutable(); } };
         var pathTips = new ToolTip();
-        pathTips.SetToolTip(folder, "Click or press Enter to browse for the game folder.");
-        pathTips.SetToolTip(emulator, "Click or press Enter to browse for the Ryujinx executable.");
+        foreach (var field in new[] { folder, folder2, emulator, emulator2 })
+        {
+            bool isFolder = field == folder || field == folder2;
+            void Browse() { if (isFolder) BrowseGameFolder(field); else BrowseEmulator(field); }
+            field.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Browse(); };
+            field.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Browse(); } };
+            field.Leave += (_, _) => SavePathSettings();
+            pathTips.SetToolTip(field, "Click or press Enter to browse, or type a path.");
+        }
         FormClosed += (_, _) => pathTips.Dispose();
-        folder.Leave += (_, _) => SavePathSettings();
-        emulator.Leave += (_, _) => SavePathSettings();
         themeButton.Click += (_, _) => {
             dark = !dark;
             ApplyTheme();
@@ -520,11 +680,13 @@ sealed class MainForm : Form
         };
         receiveConsole.Click += (_, _) => {
             if (string.IsNullOrWhiteSpace(consoleKey.Text)) { status.Text = "Enter the SLM console key to receive transfers."; return; }
-            if (!Directory.Exists(folder.Text.Trim())) { status.Text = "Choose an existing game folder first."; return; }
+            if (!Directory.Exists(folder.Text.Trim()) && !Directory.Exists(folder2.Text.Trim())) { status.Text = "Choose an existing game folder first."; return; }
             try
             {
                 SaveConsoleKey();
-                var receiver = new PushReceiver(server.Text, consoleKey.Text, folder.Text, dark, emulator.Text);
+                var receiver = new PushReceiver(server.Text, consoleKey.Text, folder.Text, dark, emulator.Text, folder2.Text, emulator2.Text, id =>
+                    ConnectorRules.ResolvePlatform(consoleById.GetValueOrDefault(id), null) ??
+                    (games.FirstOrDefault(g => g.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) is Game title ? Platform(title) : null));
                 receiver.FileSaved += (_, _) => { _ = RefreshLocalInventory(); };
                 receiver.CloseRequested += (_, _) => HideInline();
                 ShowInline(receiver);
@@ -532,20 +694,39 @@ sealed class MainForm : Form
             }
             catch (Exception ex) { status.Text = ex.Message; }
         };
-        inventoryConsole.Click += (_, _) => {
-            var inventory = new ConsoleInventory(server.Text, folder.Text, dark, consoleKey.Text);
+        void ShowInventory()
+        {
+            if (string.IsNullOrWhiteSpace(consoleKey.Text))
+            { status.Text = "Enter this PC connector's existing SLM console key first."; return; }
+            if (!Directory.Exists(folder.Text.Trim()) || !Directory.Exists(folder2.Text.Trim()))
+            { status.Text = "Configure both Switch 2 and Switch 1 game folders before updating the PC inventory."; return; }
+            if (activePanel is ConsoleInventory existing && existing.IsReporting)
+            { status.Text = "Wait for the PC inventory submission to finish."; return; }
+            if (activePanel is PushReceiver receiver && receiver.IsTransferring)
+            { status.Text = "Stop the active transfer before scanning inventory."; return; }
+            var inventory = new ConsoleInventory(server.Text, folder2.Text, folder.Text, dark, consoleKey.Text);
             inventory.CloseRequested += (_, _) => HideInline();
             ShowInline(inventory);
-        };
+        }
+        inventoryConsole.Click += (_, _) => ShowInventory();
         downloadMode.SelectedIndexChanged += (_, _) => {
             try { SavePreferences(); } catch (Exception ex) { status.Text = ex.Message; }
         };
         connect.Click += async (_, _) => await LoadCatalog();
         search.TextChanged += (_, _) => Filter();
+        void PlatformFiltersChanged()
+        {
+            Filter();
+            try { SavePreferences(); } catch (Exception ex) { status.Text = ex.Message; }
+        }
+        showSwitch2.CheckedChanged += (_, _) => PlatformFiltersChanged();
+        showSwitch1.CheckedChanged += (_, _) => PlatformFiltersChanged();
         localScanDelay.Tick += async (_, _) => { localScanDelay.Stop(); await RefreshLocalInventory(); };
-        folder.TextChanged += (_, _) => { localScanDelay.Stop(); localScanDelay.Start(); };
+        foreach (var field in new[] { folder, folder2 })
+            field.TextChanged += (_, _) => { localScanDelay.Stop(); localScanDelay.Start(); };
         Shown += async (_, _) => await RefreshLocalInventory();
         list.SelectedIndexChanged += (_, _) => {
+            if (refreshingCatalogSelection) return;
             if (list.SelectedItem is Game) SelectDetails(false);
             else if (!showingLocal) ShowDetails();
         };
@@ -565,6 +746,19 @@ sealed class MainForm : Form
             catch (Exception ex) { status.Text = "Could not open folder: " + ex.Message; }
         }
         openGamesFolder.Click += (_, _) => OpenFolder(folder.Text.Trim());
+        openGames2.Click += (_, _) => OpenFolder(folder2.Text.Trim());
+        openEmulator2Folder.Click += (_, _) => {
+            try {
+                if (string.IsNullOrWhiteSpace(emulator2.Text)) throw new FileNotFoundException("Select the Switch 2 emulator first.");
+                OpenFolder(Path.GetDirectoryName(Path.GetFullPath(emulator2.Text.Trim())) ?? "");
+            } catch (Exception ex) { status.Text = ex.Message; }
+        };
+        launch2.Click += (_, _) => {
+            try { if (!File.Exists(emulator2.Text.Trim())) throw new FileNotFoundException("Switch 2 emulator not found.");
+                Process.Start(new ProcessStartInfo(emulator2.Text.Trim()) { UseShellExecute = true }); }
+            catch (Exception ex) { status.Text = ex.Message; }
+        };
+        inventory2.Click += (_, _) => ShowInventory();
         openRyujinxFolder.Click += (_, _) => {
             try
             {
@@ -623,10 +817,10 @@ sealed class MainForm : Form
         Text = text, AutoSize = true, Margin = new Padding(5, 11, 4, 3)
     };
 
-    internal static Control InputSurface(TextBox input)
+    internal static Control InputSurface(TextBox input, bool compact = false)
     {
         int width = input.Width;
-        var surface = new RoundedSurface { Width = width, Tag = "inputSurface", Margin = new Padding(3) };
+        var surface = new RoundedSurface { Width = width, Tag = "inputSurface", Margin = new Padding(3, compact ? 2 : 3, 3, compact ? 2 : 3) };
         input.BorderStyle = BorderStyle.None;
         input.Width = Math.Max(20, width - 20);
         input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -639,7 +833,7 @@ sealed class MainForm : Form
         }
         void MatchButtonHeight()
         {
-            surface.Height = UiMetrics.ControlHeight(surface.DeviceDpi);
+            surface.Height = compact ? Math.Max(input.PreferredHeight + 6, (int)Math.Round(28 * surface.DeviceDpi / 96.0)) : UiMetrics.ControlHeight(surface.DeviceDpi);
             CenterInput();
         }
         MatchButtonHeight();
@@ -652,19 +846,9 @@ sealed class MainForm : Form
         return surface;
     }
 
-    void ContentFiltersChanged()
-    {
-        if (DisplayedGame is Game game)
-        {
-            pageCache.TryGetValue(game.Id, out var page);
-            ShowCards(game, page);
-        }
-        update.Visible = showUpdates.Checked;
-        try { SavePreferences(); } catch (Exception ex) { status.Text = ex.Message; }
-    }
-
     void SavePreferences() => Preferences.Save(new Preferences(server.Text.Trim(), folder.Text.Trim(), emulator.Text.Trim(),
-        dark, true, showUpdates.Checked, showDlc.Checked, "", downloadMode.SelectedItem?.ToString() ?? "All files", remember.Checked, rememberConsole.Checked));
+        dark, true, "", downloadMode.SelectedItem?.ToString() ?? "All files", remember.Checked, rememberConsole.Checked,
+        folder2.Text.Trim(), emulator2.Text.Trim(), showSwitch2.Checked, showSwitch1.Checked));
 
     async Task LoadLibraryMetadataInBackground(int generation)
     {
@@ -677,21 +861,24 @@ sealed class MainForm : Form
             var rows = await JsonNode.ParseAsync(stream, cancellationToken: cancellation.Token).ConfigureAwait(false) as JsonArray
                 ?? throw new InvalidDataException("Unexpected library export format.");
             var metadata = new Dictionary<string, GamePage>(StringComparer.OrdinalIgnoreCase);
+            var consoles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in rows.OfType<JsonObject>())
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 string? id = row["id"]?.ToString();
                 if (id == null || !Regex.IsMatch(id, "^[0-9a-fA-F]{16}$")) continue;
-                var facts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, label) in new[] { ("region", "Region"), ("releaseDate", "Release date") })
-                    if (!string.IsNullOrWhiteSpace(row[key]?.ToString())) facts[label] = row[key]!.ToString();
-                metadata[id] = new GamePage(facts, null, new List<string>(), row["publisher"]?.ToString());
+                if (!string.IsNullOrWhiteSpace(row["console"]?.ToString())) consoles[id] = row["console"]!.ToString();
+                if (origin is Uri address) metadata[id] = GameMetadata.FromJson(row, address);
             }
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(new Action(() => {
                 if (IsDisposed || generation != catalogGeneration) return;
                 pageCache.Clear();
                 foreach (var pair in metadata) pageCache[pair.Key] = pair.Value;
+                consoleById.Clear();
+                foreach (var pair in consoles) consoleById[pair.Key] = pair.Value;
+                _ = RefreshLocalInventory();
+                Filter();
                 ShowDetails();
             }));
         }
@@ -721,6 +908,14 @@ sealed class MainForm : Form
         void Visit(Control control)
         {
             if (control == cards) return;
+            if (control is WorkspaceSplitter divider)
+            {
+                divider.BackColor = dark ? Color.FromArgb(83, 91, 99) : Color.FromArgb(189, 197, 204);
+                divider.ForeColor = dark ? SoftText : Color.FromArgb(85, 100, 112);
+                foreach (Control child in divider.Controls) Visit(child);
+                divider.Invalidate();
+                return;
+            }
             if (control == viewport || control == cover || control == banner)
             { control.BackColor = dark ? DetailGray : Color.FromArgb(239, 241, 244); return; }
             if (Equals(control.Tag, "detailSurface"))
@@ -756,7 +951,7 @@ sealed class MainForm : Form
                 combo.Invalidate();
             }
             if (control is TextBox textBox) textBox.BorderStyle = BorderStyle.None;
-            if (control is SoftProgress) control.BackColor = window;
+            if (control is SoftProgress bar) { bar.BackColor = window; bar.SetTheme(dark); }
             if (control is RoundedButton button)
             {
                 button.BackColor = dark ? Color.FromArgb(76, 89, 101) : Color.FromArgb(216, 226, 234);
@@ -771,7 +966,7 @@ sealed class MainForm : Form
             foreach (Control child in control.Controls) Visit(child);
         }
         Visit(this);
-        list.BorderStyle = BorderStyle.None;
+        list.BorderStyle = localList.BorderStyle = BorderStyle.None;
         metadata.BorderStyle = BorderStyle.None;
         metadata.BackColor = dark ? DetailGray : Color.FromArgb(239, 241, 244);
         metadata.ForeColor = foreground;
@@ -783,8 +978,7 @@ sealed class MainForm : Form
         list.Invalidate();
         if (DisplayedGame is Game game)
         {
-            pageCache.TryGetValue(game.Id, out var page);
-            ShowCards(game, page);
+            ShowCards(game, GetGamePage(game));
         }
     }
 
@@ -797,32 +991,63 @@ sealed class MainForm : Form
     void StartAutoScroll()
     {
         scrollTimer.Stop();
-        if (descriptionLabel == null || manualScroll) return;
+        if (descriptionCard == null || manualScroll) return;
         scrollStarts = Environment.TickCount64 + 5000;
         scrollTimer.Start();
-    }
-
-    void ResizeDescription()
-    {
-        int width = Math.Max(140, viewport.ClientSize.Width - 32);
-        if (gallery != null && !gallery.IsDisposed) gallery.Width = width;
-        if (descriptionLabel == null || descriptionLabel.IsDisposed) return;
-        var size = TextRenderer.MeasureText(descriptionLabel.Text, descriptionLabel.Font,
-            new Size(width - 20, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
-        descriptionLabel.Width = width;
-        descriptionLabel.Height = Math.Max(55, size.Height + 24);
     }
 
     void ResizeViewport()
     {
         if (viewport.ClientSize.Width < 1) return;
         int width = viewport.ClientSize.Width;
-        cards.MinimumSize = new Size(width, 0);
-        cards.MaximumSize = new Size(width, 0);
-        cards.Width = width;
-        cards.BackColor = viewport.BackColor;
-        ResizeDescription();
-        cards.PerformLayout();
+        int Scale(int n) => Math.Max(1, (int)Math.Round(n * DeviceDpi / 96.0));
+        int gap = Scale(5);
+        int available = Math.Max(1, width - cards.Padding.Horizontal);
+        int columns = Math.Clamp(available / Scale(165), 1, 5);
+        int unit = available / columns;
+        cards.SuspendLayout();
+        try
+        {
+            // Set maximum first when shrinking, minimum first when growing.
+            cards.MinimumSize = Size.Empty;
+            cards.MaximumSize = new Size(width, 0);
+            cards.MinimumSize = new Size(width, 0);
+            cards.Width = width;
+            cards.BackColor = viewport.BackColor;
+            var row = new List<GameFactCard>();
+            int used = 0, rowHeight = 0;
+            void FinishRow()
+            {
+                if (row.Count == 0) return;
+                foreach (var item in row) item.Height = rowHeight;
+                cards.SetFlowBreak(row[^1], true);
+                row.Clear();
+                used = rowHeight = 0;
+            }
+            foreach (Control child in cards.Controls)
+            {
+                child.Margin = new Padding(gap);
+                if (child is GameFactCard card)
+                {
+                    int span = card.ColumnSpan(columns);
+                    if (used + span > columns) FinishRow();
+                    cards.SetFlowBreak(card, false);
+                    rowHeight = Math.Max(rowHeight, card.FitWidth(unit * span - gap * 2));
+                    row.Add(card);
+                    used += span;
+                    if (used == columns) FinishRow();
+                }
+                else
+                {
+                    FinishRow();
+                    child.Width = Math.Max(1, available - gap * 2);
+                    cards.SetFlowBreak(child, true);
+                }
+            }
+            FinishRow();
+        }
+        finally { cards.ResumeLayout(true); }
+        MoveDetails(0);
     }
 
     void MoveDetails(int delta)
@@ -833,10 +1058,10 @@ sealed class MainForm : Form
 
     void ScrollDescription()
     {
-        if (manualScroll || descriptionLabel == null || descriptionLabel.IsDisposed || !viewport.Visible)
+        if (manualScroll || descriptionCard == null || descriptionCard.IsDisposed || !viewport.Visible)
         { scrollTimer.Stop(); return; }
         if (Environment.TickCount64 < scrollStarts) return;
-        int target = Math.Max(0, descriptionLabel.Bottom + 12 - viewport.ClientSize.Height);
+        int target = Math.Max(0, descriptionCard.Bottom + 12 - viewport.ClientSize.Height);
         int position = -cards.Top;
         if (position >= target) { scrollTimer.Stop(); return; }
         MoveDetails(1);
@@ -849,6 +1074,8 @@ sealed class MainForm : Form
         connect.Enabled = !busy; cancel.Enabled = busy;
         server.Enabled = key.Enabled = consoleKey.Enabled = folder.Enabled = remember.Enabled = rememberConsole.Enabled =
             forget.Enabled = forgetConsole.Enabled = receiveConsole.Enabled = inventoryConsole.Enabled = !busy;
+        folder2.Enabled = emulator2.Enabled = emulator.Enabled = inventory2.Enabled = !busy;
+        showSwitch2.Enabled = showSwitch1.Enabled = !busy;
         list.Enabled = search.Enabled = downloadMode.Enabled = !busy;
         if (busy) download.Enabled = update.Enabled = bundle.Enabled = false;
         else ShowDetails();
@@ -867,7 +1094,11 @@ sealed class MainForm : Form
             token = key.Text.Trim();
             metadataOperation?.Cancel();
             int generation = ++catalogGeneration;
+            pageSelection?.Cancel();
             pageCache.Clear();
+            titlePageCache.Clear();
+            titlePageNotes.Clear();
+            consoleById.Clear();
             status.Text = "Loading catalog…";
             using var catalogTimeout = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
             catalogTimeout.CancelAfter(TimeSpan.FromSeconds(90));
@@ -947,21 +1178,17 @@ sealed class MainForm : Form
 
     void PlayLocalGame()
     {
-        if (localList.SelectedItem is not Game game || !localBasePaths.TryGetValue(game.Id, out var paths)) return;
+        if (localList.SelectedItem is not Game game || !localBasePaths.TryGetValue(LibraryKey(game), out var paths)) return;
         try
         {
-            string executable = emulator.Text.Trim();
-            if (!File.Exists(executable)) throw new FileNotFoundException("Select the Ryujinx executable first.");
-            var playable = paths.Where(p => File.Exists(p) &&
-                (Path.GetExtension(p).Equals(".nsp", StringComparison.OrdinalIgnoreCase) ||
-                 Path.GetExtension(p).Equals(".xci", StringComparison.OrdinalIgnoreCase))).OrderBy(p => p).ToList();
-            if (playable.Count == 0) throw new IOException("No playable NSP or XCI base file was found. Download or convert the compressed file first.");
-            string? path = playable.Count == 1 ? playable[0] : LocalGameActions.ChooseFile(this, playable);
-            if (path == null) return;
+            string executable = (IsSwitch2(game) ? emulator2 : emulator).Text.Trim();
+            if (!File.Exists(executable)) throw new FileNotFoundException("Select the emulator executable for this platform first.");
+            string? path = ConnectorRules.SelectLocalLaunchFile(paths);
+            if (path == null) throw new IOException("No playable NSP, XCI, NUP or NX file was found. Convert compressed files first.");
             var start = new ProcessStartInfo(executable) { UseShellExecute = false };
             start.ArgumentList.Add(path);
             Process.Start(start);
-            status.Text = "Launching " + game.Name + " with Ryujinx.";
+            status.Text = "Launching " + Path.GetFileName(path) + " with the configured emulator.";
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Play game", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
@@ -969,14 +1196,15 @@ sealed class MainForm : Form
     async Task DeleteLocalGame()
     {
         if (operation != null || deletingLocal || localList.SelectedItem is not Game game ||
-            !localBasePaths.TryGetValue(game.Id, out var paths)) return;
+            !localBasePaths.TryGetValue(LibraryKey(game), out var paths)) return;
         deletingLocal = true;
         deleteLocal.Enabled = false;
         try
         {
-            string root = folder.Text.Trim();
+            string root = (IsSwitch2(game) ? folder2 : folder).Text.Trim();
             var copies = paths.ToList();
-            var candidates = await Task.Run(() => LocalGameActions.FindRelatedFiles(root, game.Id, copies));
+            var candidates = game.Id.StartsWith("local:", StringComparison.Ordinal) ? copies :
+                await Task.Run(() => LocalGameActions.FindRelatedFiles(root, game.Id, copies));
             if (IsDisposed || operation != null) return;
             var selected = LocalGameActions.ConfirmDelete(this, game.Name, candidates, copies);
             if (selected.Count == 0) return;
@@ -1000,63 +1228,77 @@ sealed class MainForm : Form
         var cancellation = new CancellationTokenSource();
         localScan = cancellation;
         var ct = cancellation.Token;
-        string directory = folder.Text.Trim();
-        var catalog = games.ToDictionary(g => g.Id, StringComparer.OrdinalIgnoreCase);
-        localHeading.Text = "Local games · scanning";
+        var roots = new[] { (Path: folder.Text.Trim(), Switch2: false), (Path: folder2.Text.Trim(), Switch2: true) };
+        var catalog = games.GroupBy(g => g.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        localHeading.Text = $"Local games ({localList.Items.Count:N0}) · scanning";
         try
         {
             var result = await Task.Run(() => {
                 var found = new Dictionary<string, Game>(StringComparer.OrdinalIgnoreCase);
                 var paths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 int unidentified = 0;
-                if (!Directory.Exists(directory)) return (found, paths, unidentified);
+                var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true,
                     AttributesToSkip = FileAttributes.ReparsePoint };
-                foreach (string path in Directory.EnumerateFiles(directory, "*", options))
+                // The configured roots define the platform. Never infer a platform from
+                // an extension when the same file is encountered in overlapping roots.
+                var configured = roots.Where(r => !string.IsNullOrWhiteSpace(r.Path) && Directory.Exists(r.Path))
+                    .Select(r => (Path: Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Path)), r.Switch2))
+                    .OrderByDescending(r => r.Path.Length).ToArray();
+                if (configured.Length == 2 && string.Equals(configured[0].Path, configured[1].Path, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Choose different game folders for Switch and Switch 2.");
+                foreach (var root in configured)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    string ext = Path.GetExtension(path).ToLowerInvariant();
-                    if (ext is not (".nsp" or ".nsz" or ".xci" or ".xcz")) continue;
-                    string filename = Path.GetFileNameWithoutExtension(path);
-                    var match = Regex.Match(filename, @"\[([0-9a-fA-F]{16})\]");
-                    if (!match.Success) { unidentified++; continue; }
-                    string id = match.Groups[1].Value.ToUpperInvariant();
-                    if (!id.EndsWith("000", StringComparison.Ordinal) || filename.Contains("[DLC]", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!paths.TryGetValue(id, out var copies)) paths[id] = copies = new List<string>();
-                    copies.Add(path);
-                    if (catalog.TryGetValue(id, out var known)) found[id] = known;
-                    else
+                    foreach (string path in Directory.EnumerateFiles(root.Path, "*", options))
                     {
-                        string name = Regex.Replace(filename, @"\[[^\]]*\]", "").Trim(' ', '-', '_', '.');
-                        found[id] = new Game(id, string.IsNullOrWhiteSpace(name) ? id : name, new JsonObject());
+                        ct.ThrowIfCancellationRequested();
+                        string ext = Path.GetExtension(path).ToLowerInvariant();
+                        if (ext is not (".nsp" or ".nsz" or ".xci" or ".xcz" or ".nup" or ".nx")) continue;
+                        string fullPath = Path.GetFullPath(path);
+                        if (!visited.Add(fullPath)) continue;
+                        string filename = Path.GetFileNameWithoutExtension(path);
+                        var match = Regex.Match(filename, @"\[([0-9a-fA-F]{16})\]");
+                        bool nativeNup = ext is ".nup" or ".nx";
+                        string? id = ConnectorRules.LocalBaseId(match.Success ? match.Groups[1].Value : null, nativeNup);
+                        if (filename.Contains("[DLC]", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (id == null)
+                        {
+                            if (match.Success || !nativeNup) { unidentified++; continue; }
+                            id = "local:" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant())));
+                        }
+                        string key = ConnectorRules.LibraryKey(id, root.Switch2);
+                        if (!paths.TryGetValue(key, out var copies)) paths[key] = copies = new List<string>();
+                        copies.Add(fullPath);
+                        if (catalog.TryGetValue(id, out var known)) found[key] = known with { LocalSwitch2 = root.Switch2 };
+                        else
+                        {
+                            string name = Regex.Replace(filename, @"\[[^\]]*\]", "").Trim(' ', '-', '_', '.');
+                            found[key] = new Game(id, string.IsNullOrWhiteSpace(name) ? id : name, new JsonObject(), root.Switch2);
+                        }
                     }
                 }
                 return (found, paths, unidentified);
             }, ct);
             ct.ThrowIfCancellationRequested();
             if (IsDisposed) return;
-            string? selectedId = (localList.SelectedItem as Game)?.Id;
             localBasePaths = result.paths;
-            refreshingLocalSelection = true;
-            localList.BeginUpdate();
-            try
-            {
-                localList.Items.Clear();
-                foreach (var game in result.found.Values.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase))
-                    localList.Items.Add(game);
-                if (selectedId != null)
-                    for (int i = 0; i < localList.Items.Count; i++)
-                        if (localList.Items[i] is Game game && game.Id == selectedId) { localList.SelectedIndex = i; break; }
-            }
-            finally { localList.EndUpdate(); refreshingLocalSelection = false; }
-            if (showingLocal && localList.SelectedItem is not Game) showingLocal = false;
-            ShowDetails();
+            localGames = result.found.Values.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            localUnidentified = result.unidentified;
+            FilterLocalGames();
             list.Invalidate();
-            localHeading.Text = $"Local games ({result.found.Count:N0})" +
-                (result.unidentified > 0 ? $" · {result.unidentified:N0} files without IDs" : "");
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { if (!ct.IsCancellationRequested) localHeading.Text = "Local scan failed: " + ex.Message; }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                localGames.Clear();
+                localUnidentified = 0;
+                FilterLocalGames();
+                localHeading.Text = "Local scan failed: " + ex.Message;
+            }
+        }
         finally
         {
             if (ReferenceEquals(localScan, cancellation)) localScan = null;
@@ -1074,7 +1316,8 @@ sealed class MainForm : Form
             : (selected ? SystemColors.Highlight : source.BackColor));
         e.Graphics.FillRectangle(background, e.Bounds);
         string? url = game.Data["iconUrl"]?.ToString() ?? game.Data["thumbnailUrl"]?.ToString();
-        var bounds = new Rectangle(e.Bounds.X + 3, e.Bounds.Y + 3, 76, 76);
+        int tile = Math.Clamp(e.Bounds.Width / 3, 28, 76);
+        var bounds = new Rectangle(e.Bounds.X + 3, e.Bounds.Y + (e.Bounds.Height - tile) / 2, tile, tile);
         if (url != null && artwork.TryGetValue(url, out var image) && image != null)
             e.Graphics.DrawImage(image, bounds);
         else
@@ -1083,9 +1326,12 @@ sealed class MainForm : Form
             if (url != null && !artwork.ContainsKey(url) && pendingArtwork.Add(url))
                 _ = LoadArtwork(url);
         }
-        var textBounds = new Rectangle(e.Bounds.X + 86, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 88), e.Bounds.Height);
-        TextRenderer.DrawText(e.Graphics, game.ToString(), e.Font ?? source.Font, textBounds, dark ? SoftText : e.ForeColor,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        int textOffset = tile + 10;
+        var textBounds = new Rectangle(e.Bounds.X + textOffset, e.Bounds.Y + 3, Math.Max(1, e.Bounds.Width - textOffset - 3), Math.Max(1, e.Bounds.Height - 6));
+        bool narrow = e.Bounds.Width < 220;
+        TextRenderer.DrawText(e.Graphics, narrow ? game.Name : game.ToString(), e.Font ?? source.Font, textBounds, dark ? SoftText : e.ForeColor,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+            (narrow ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine));
         e.DrawFocusRectangle();
     }
 
@@ -1115,16 +1361,53 @@ sealed class MainForm : Form
         if (!localList.IsDisposed) localList.Invalidate();
     }
 
+    bool MatchesPlatformFilter(Game game) =>
+        ConnectorRules.ShowInCatalog(Platform(game), showSwitch2.Checked, showSwitch1.Checked);
+
+    void FilterLocalGames(bool refreshDetails = true, bool scanning = false)
+    {
+        string q = search.Text;
+        string? selectedKey = localList.SelectedItem is Game selected ? LibraryKey(selected) : null;
+        refreshingLocalSelection = true;
+        localList.BeginUpdate();
+        try
+        {
+            localList.Items.Clear();
+            foreach (var game in localGames.Where(g => MatchesPlatformFilter(g) && ConnectorRules.MatchesSearch(g.Name, g.Id, q)))
+            {
+                int index = localList.Items.Add(game);
+                if (selectedKey != null && LibraryKey(game) == selectedKey)
+                    localList.SelectedIndex = index;
+            }
+        }
+        finally { localList.EndUpdate(); refreshingLocalSelection = false; }
+        if (showingLocal && localList.SelectedItem is not Game) showingLocal = false;
+        localHeading.Text = $"Local games ({localList.Items.Count:N0})" +
+            (scanning ? " · scanning" :
+                localUnidentified > 0 ? $" · {localUnidentified:N0} unrecognized files (all folders)" : "");
+        if (refreshDetails) ShowDetails();
+    }
+
     void Filter()
     {
         string q = search.Text.Trim();
+        string? selectedId = list.SelectedItem is Game selected ? selected.Id : null;
+        refreshingCatalogSelection = true;
         list.BeginUpdate();
-        try {
+        try
+        {
             list.Items.Clear();
-            foreach (var g in games.Where(g =>
-                (g.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || g.Id.Contains(q, StringComparison.OrdinalIgnoreCase))))
-                list.Items.Add(g);
-        } finally { list.EndUpdate(); }
+            foreach (var g in games.Where(g => MatchesPlatformFilter(g) &&
+                ConnectorRules.MatchesSearch(g.Name, g.Id, q)))
+            {
+                int index = list.Items.Add(g);
+                if (selectedId != null && g.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase))
+                    list.SelectedIndex = index;
+            }
+        }
+        finally { list.EndUpdate(); refreshingCatalogSelection = false; }
+        catalogHeading.Text = $"SLM catalog ({list.Items.Count:N0})";
+        FilterLocalGames(refreshDetails: false, scanning: localScan != null);
         ShowDetails();
     }
 
@@ -1192,11 +1475,63 @@ sealed class MainForm : Form
         catch (System.Runtime.InteropServices.ExternalException) { status.Text = "Clipboard unavailable. Try copying again."; }
     }
 
+    GamePage GetGamePage(Game game)
+    {
+        titlePageCache.TryGetValue(game.Id, out var titlePage);
+        pageCache.TryGetValue(game.Id, out var exported);
+        return GameMetadata.Merge(titlePage, origin != null ? GameMetadata.FromJson(game.Data, origin) : null, exported);
+    }
+
+    async Task LoadGamePage(Game game, CancellationToken ct)
+    {
+        var address = origin;
+        int generation = catalogGeneration;
+        if (address == null) return;
+        void Note(string message)
+        {
+            if (ct.IsCancellationRequested || IsDisposed || generation != catalogGeneration) return;
+            titlePageNotes[game.Id] = message;
+            if (DisplayedGame is Game selected && selected.Id.Equals(game.Id, StringComparison.OrdinalIgnoreCase))
+                ShowCards(selected, GetGamePage(selected));
+        }
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var response = await Get($"/title/{game.Id}.html", timeout.Token);
+            if (response.Content.Headers.ContentLength > 8_000_000) { Note("SLMW title page exceeds the size limit."); return; }
+            using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[32768];
+            int count;
+            while ((count = await input.ReadAsync(chunk.AsMemory(), timeout.Token)) > 0)
+            {
+                if (buffer.Length + count > 8_000_000) { Note("SLMW title page exceeds the size limit."); return; }
+                buffer.Write(chunk, 0, count);
+            }
+            string html = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+            var parsed = await Task.Run(() => GameMetadata.FromHtml(html, address), timeout.Token);
+            if (ct.IsCancellationRequested || IsDisposed || generation != catalogGeneration) return;
+            if (parsed == null) { Note("SLMW returned a different page format or login page."); return; }
+            if (titlePageCache.Count >= 128) titlePageCache.Clear();
+            titlePageCache[game.Id] = parsed;
+            titlePageNotes.Remove(game.Id);
+            if (DisplayedGame is Game selected && selected.Id.Equals(game.Id, StringComparison.OrdinalIgnoreCase))
+                ShowCards(selected, GetGamePage(selected));
+        }
+        catch (OperationCanceledException) { if (!ct.IsCancellationRequested) Note("SLMW title page timed out."); }
+        catch (HttpRequestException ex)
+        {
+            Note(ex.StatusCode is { } code ? $"SLMW title page unavailable (HTTP {(int)code})." : "SLMW title page request failed.");
+        }
+        catch (Exception) { Note("SLMW title page could not be read."); }
+    }
+
     void ShowCards(Game? game, GamePage? page = null)
     {
         displayedInfoLines.Clear();
         scrollTimer.Stop();
-        descriptionLabel = null;
+        descriptionCard = null;
         gallery = null;
         cards.SuspendLayout();
         try
@@ -1213,14 +1548,7 @@ sealed class MainForm : Form
             {
                 if (string.IsNullOrWhiteSpace(value)) return;
                 displayedInfoLines.Add(label + ": " + value);
-                int cardWidth = Math.Min(Math.Max(140, cards.ClientSize.Width - 32),
-                    label.Equals("Languages", StringComparison.OrdinalIgnoreCase) ? 350 : 200);
-                var valueSize = TextRenderer.MeasureText(value, Font, new Size(cardWidth - 18, int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
-                var card = new Panel { Width = cardWidth, Height = Math.Max(76, valueSize.Height + 42), BackColor = dark ? CardGray : Color.WhiteSmoke, Margin = new Padding(5), Padding = new Padding(8) };
-                var caption = new Label { Text = label.ToUpperInvariant(), ForeColor = dark ? Color.FromArgb(148, 193, 207) : Color.FromArgb(48, 93, 110), Dock = DockStyle.Top, Height = 20 };
-                var content = new Label { Text = value, ForeColor = dark ? SoftText : Color.FromArgb(45, 51, 58), Dock = DockStyle.Fill, AutoEllipsis = false };
-                card.Controls.Add(content); card.Controls.Add(caption); cards.Controls.Add(card);
+                cards.Controls.Add(new GameFactCard(label, value, dark));
             }
             string? Field(params string[] names)
             {
@@ -1230,9 +1558,10 @@ sealed class MainForm : Form
             }
             string? Fact(string label, params string[] names) =>
                 page != null && page.Facts.TryGetValue(label, out var value) ? value : Field(names);
-            Card("Title ID", game.Id);
-            if (localBasePaths.ContainsKey(game.Id)) Card("Local library", "Available");
-            if (showingLocal && localBasePaths.TryGetValue(game.Id, out var localFiles))
+            Card("Platform", ConnectorRules.PlatformName(Platform(game)));
+            Card("Title ID", game.Id.StartsWith("local:", StringComparison.Ordinal) ? "Unknown" : game.Id);
+            if (localBasePaths.ContainsKey(LibraryKey(game))) Card("Local library", "Available");
+            if (showingLocal && localBasePaths.TryGetValue(LibraryKey(game), out var localFiles))
                 foreach (string path in localFiles) Card("Local base file", path);
             Card("Publisher", page?.Publisher ?? Field("publisher"));
             Card("Release date", Fact("Release date", "releaseDate", "released"));
@@ -1247,13 +1576,12 @@ sealed class MainForm : Form
             {
                 foreach (var fact in page.Facts)
                     if (!new[] { "Title ID", "Release date", "Region", "Genre", "Players", "Age rating", "Languages" }
-                        .Contains(fact.Key, StringComparer.OrdinalIgnoreCase) &&
-                        (showUpdates.Checked || !fact.Key.Contains("version", StringComparison.OrdinalIgnoreCase) && !fact.Key.Contains("update", StringComparison.OrdinalIgnoreCase)))
+                        .Contains(fact.Key, StringComparer.OrdinalIgnoreCase))
                         Card(fact.Key, fact.Value);
             }
             if (page == null || !page.Facts.ContainsKey("Required firmware"))
                 Card("System version (raw)", Field("requiredSystemVersion"));
-            if (showUpdates.Checked && data["latestUpdate"] is JsonObject updateData)
+            if (data["latestUpdate"] is JsonObject updateData)
             {
                 Card("Latest update", updateData["displayVersion"]?.ToString() ?? updateData["version"]?.ToString());
                 Card("Update format", updateData["type"]?.ToString());
@@ -1261,18 +1589,19 @@ sealed class MainForm : Form
                     Card("Update size", FormatSize(updateSize));
             }
             Card("Archive files", Field("archiveFiles"));
-            if (showDlc.Checked && data["dlc"] is JsonObject dlcs)
+            if (data["dlc"] is JsonObject dlcs)
             {
                 Card("DLC", $"{dlcs.Count} entries");
                 foreach (var dlc in dlcs)
                     if (dlc.Value is JsonObject item) Card("DLC · " + (item["name"]?.ToString() ?? dlc.Key),
                         item["type"]?.ToString() + (long.TryParse(item["size"]?.ToString(), out long dlcSize) ? " · " + FormatSize(dlcSize) : ""));
             }
-            else if (showDlc.Checked && data["dlc"] is JsonArray dlcArray) Card("DLC", $"{dlcArray.Count} entries");
+            else if (data["dlc"] is JsonArray dlcArray) Card("DLC", $"{dlcArray.Count} entries");
             if (page != null && page.Screenshots.Count > 0)
             {
                 var heading = new Label { Text = "Screenshots", ForeColor = dark ? SoftText : SystemColors.ControlText,
-                    AutoSize = true, Margin = new Padding(8) };
+                    Font = new Font(Font, FontStyle.Bold), AutoSize = false, Height = 24,
+                    TextAlign = ContentAlignment.MiddleLeft };
                 cards.Controls.Add(heading);
                 cards.SetFlowBreak(heading, true);
                 var strip = new ScreenshotGallery {
@@ -1290,24 +1619,20 @@ sealed class MainForm : Form
                 cards.SetFlowBreak(strip, true);
                 _ = LoadGallery(strip, page.Screenshots.Take(12).ToArray(), pageSelection?.Token ?? CancellationToken.None);
             }
+            bool pageChecked = titlePageCache.ContainsKey(game.Id);
+            titlePageNotes.TryGetValue(game.Id, out var pageNote);
+            if ((page?.Screenshots.Count ?? 0) == 0 && (pageChecked || pageNote != null))
+                Card("Screenshots", pageNote ?? "No screenshot links returned by SLMW.");
             var description = page?.Description ?? Field("description", "intro", "summary");
             if (string.IsNullOrWhiteSpace(description))
-                description = page == null
-                    ? (data.Count == 0 ? "No catalog details are available for this local game." : "Description is not included in the documented SLMW library export.")
-                    : "Description is not included in the documented SLMW library export.";
+                description = pageNote ?? (pageChecked ? "No description returned by SLMW." :
+                    data.Count == 0 ? "No catalog details are available for this local game." :
+                    "Checking SLMW for a description…");
             if (!string.IsNullOrWhiteSpace(description))
             {
                 displayedInfoLines.Add("Description: " + description);
-                descriptionLabel = new Label {
-                    Text = "Description" + Environment.NewLine + Environment.NewLine + description,
-                    Width = Math.Max(140, cards.ClientSize.Width - 0 - 32),
-                    Padding = new Padding(10), BackColor = dark ? CardGray : Color.WhiteSmoke,
-                    ForeColor = dark ? SoftText : Color.FromArgb(45, 51, 58), AutoSize = false
-                };
-                cards.Controls.Add(descriptionLabel);
-                ResizeDescription();
-                descriptionLabel.MouseDown += (_, _) => StopAutoScroll();
-                descriptionLabel.MouseWheel += (_, _) => StopAutoScroll();
+                descriptionCard = new GameFactCard("Description", description, dark, description: true);
+                cards.Controls.Add(descriptionCard);
             }
         }
         finally { cards.ResumeLayout(true); }
@@ -1323,21 +1648,24 @@ sealed class MainForm : Form
             if (ct.IsCancellationRequested || strip.IsDisposed) return;
             try
             {
-                var uri = new Uri(link);
+                if (origin == null || GameMetadata.ImageUrl(origin, link) is not string validated) continue;
+                var uri = new Uri(validated);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
                 bool same = origin != null && uri.Scheme == origin.Scheme && uri.Authority == origin.Authority;
                 using var response = same
-                    ? await Get(link, ct)
-                    : await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, uri), HttpCompletionOption.ResponseHeadersRead, ct);
+                    ? await Get(validated, timeout.Token)
+                    : await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, uri), HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength > 12_000_000) continue;
-                using var input = await response.Content.ReadAsStreamAsync(ct);
+                using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
                 using var buffer = new MemoryStream();
                 byte[] chunk = new byte[81920];
                 int count;
-                while ((count = await input.ReadAsync(chunk, ct)) > 0)
+                while ((count = await input.ReadAsync(chunk, timeout.Token)) > 0)
                 {
                     if (buffer.Length + count > 12_000_000) throw new IOException("Screenshot too large.");
-                    await buffer.WriteAsync(chunk.AsMemory(0, count), ct);
+                    await buffer.WriteAsync(chunk.AsMemory(0, count), timeout.Token);
                 }
                 var bytes = buffer.ToArray();
                 using var imageStream = new MemoryStream(bytes);
@@ -1346,7 +1674,7 @@ sealed class MainForm : Form
                 strip.AddImage(new Bitmap(image, new Size(450, 252)), bytes);
                 loaded++;
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) { if (ct.IsCancellationRequested) return; }
             catch { /* Individual screenshots may be unavailable. */ }
         }
         if (!strip.IsDisposed && loaded == 0) strip.Visible = false;
@@ -1366,12 +1694,17 @@ sealed class MainForm : Form
         manualScroll = false;
         cards.Top = 0;
         gameHeading.Text = g == null ? "Select a game" :
-            (localBasePaths.ContainsKey(g.Id) ? "✓ Local · " : "") + g.Name;
+            (localBasePaths.ContainsKey(LibraryKey(g)) ? "✓ Local · " : "") + g.Name;
         pageSelection?.Cancel();
         pageSelection?.Dispose();
         pageSelection = null;
-        GamePage? page = g != null && pageCache.TryGetValue(g.Id, out var metadataPage) ? metadataPage : null;
+        GamePage? page = g != null ? GetGamePage(g) : null;
+        if (g != null && origin != null && Regex.IsMatch(g.Id, "^[0-9a-fA-F]{16}$"))
+            pageSelection = new CancellationTokenSource();
         ShowCards(g, page);
+        if (g != null && pageSelection != null && !titlePageCache.ContainsKey(g.Id) && !titlePageNotes.ContainsKey(g.Id) &&
+            (string.IsNullOrWhiteSpace(page?.Description) || page?.Screenshots.Count == 0))
+            _ = LoadGamePage(g, pageSelection.Token);
         metadata.BeginUpdate();
         try
         {
@@ -1394,8 +1727,7 @@ sealed class MainForm : Form
             $"{g.Name} | {g.Data["type"]} | {FormatSize(g.Data["size"]?.GetValue<long>() ?? 0)}" +
             (g.Data["latestUpdate"] is JsonObject up ? $" | Update {up["displayVersion"]}" : "");
         download.Enabled = bundle.Enabled = !showingLocal && g != null && operation == null;
-        update.Visible = showUpdates.Checked;
-        update.Enabled = !showingLocal && showUpdates.Checked && g?.Data["latestUpdate"] is JsonObject && operation == null;
+        update.Enabled = !showingLocal && g?.Data["latestUpdate"] is JsonObject && operation == null;
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
@@ -1437,6 +1769,7 @@ sealed class MainForm : Form
         operation = new CancellationTokenSource();
         var ct = operation.Token;
         Busy(true);
+        progress.Value = 0;
         string? partial = null;
         int saved = 0, skipped = 0, unsupported = 0;
         var received = new HashSet<string>(StringComparer.Ordinal);
@@ -1444,7 +1777,7 @@ sealed class MainForm : Form
         {
             var files = new List<GameDownload>();
             var baseFile = DownloadEntry(game.Data, game.Id, "base")
-                ?? throw new InvalidDataException("No supported base download is available (NSP, NSZ, XCI or XCZ required).");
+                ?? throw new InvalidDataException("No supported base download is available (NSP, NSZ, XCI, XCZ, NUP or NX required).");
             files.Add(baseFile);
             string updateId = ulong.TryParse(game.Id, System.Globalization.NumberStyles.HexNumber,
                 System.Globalization.CultureInfo.InvariantCulture, out var number)
@@ -1465,7 +1798,11 @@ sealed class MainForm : Form
             string name = SafeName(game.Name);
             if (name.Length > 100) name = name[..100].TrimEnd(' ', '.');
             if (string.IsNullOrWhiteSpace(name)) name = game.Id;
-            string directory = Path.Combine(Path.GetFullPath(folder.Text), name);
+            // Resolve once for the entire transfer, including updates, DLC and conversion.
+            bool? platform = Platform(game);
+            var destination = DestinationFolder(platform);
+            string selectedEmulator = (platform == true ? emulator2 : emulator).Text.Trim();
+            string directory = Path.Combine(destination, name);
             Directory.CreateDirectory(directory);
             for (int i = 0; i < files.Count; i++)
             {
@@ -1487,6 +1824,7 @@ sealed class MainForm : Form
                 progress.Value = 0;
                 using var response = await Get(file.Url, ct);
                 long expected = response.Content.Headers.ContentLength ?? file.Size;
+                if (expected <= 0) progress.ShowWorking();
                 var disposition = response.Content.Headers.ContentDisposition;
                 string? identity = ConnectorRules.DownloadIdentity(disposition?.FileNameStar ?? disposition?.FileName, expected);
                 if (identity != null && received.Contains(identity))
@@ -1510,7 +1848,7 @@ sealed class MainForm : Form
                         total += count;
                         if (watch.ElapsedMilliseconds - lastUpdate >= 150)
                         {
-                            progress.Value = expected > 0 ? (int)Math.Min(100, total * 100.0 / expected) : 0;
+                            if (expected > 0) progress.Value = (int)Math.Min(100, total * 100.0 / expected);
                             status.Text = $"{game.Name} · {i + 1}/{files.Count} · {file.Kind} · {FormatSize(total)} / {(expected > 0 ? FormatSize(expected) : "unknown")} · {total / Math.Max(watch.Elapsed.TotalSeconds, .1) / 1048576:F1} MiB/s";
                             lastUpdate = watch.ElapsedMilliseconds;
                         }
@@ -1520,7 +1858,7 @@ sealed class MainForm : Form
                 }
                 ct.ThrowIfCancellationRequested();
                 await PlayableFiles.SaveAsync(partial, target, file.Type,
-                    message => { status.Text = $"{game.Name} · {i + 1}/{files.Count} · {message}"; progress.Value = 0; }, ct, emulator.Text);
+                    message => { status.Text = $"{game.Name} · {i + 1}/{files.Count} · {message}"; progress.ShowWorking(); }, ct, selectedEmulator);
                 partial = null;
                 if (identity != null) received.Add(identity);
                 saved++;
@@ -1530,9 +1868,10 @@ sealed class MainForm : Form
             _ = RefreshLocalInventory();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        { status.Text = $"Download cancelled. {saved} completed files retained."; }
+        { progress.Value = 0; status.Text = $"Download cancelled. {saved} completed files retained."; }
         catch (Exception ex)
         {
+            progress.Value = 0;
             status.Text = $"Download failed after {saved} files: " + SafeError(ex);
             ErrorDetails.Show(this, status.Text);
         }
@@ -1551,6 +1890,7 @@ sealed class MainForm : Form
     {
         if (list.SelectedItem is not Game g || operation != null) return;
         operation = new CancellationTokenSource(); Busy(true);
+        progress.Value = 0;
         string? partial = null;
         try
         {
@@ -1558,9 +1898,9 @@ sealed class MainForm : Form
             string path = kind == "zip" ? $"/api/titles/{g.Id}/archive.zip" : data?["downloadUrl"]?.ToString()
                 ?? throw new Exception("No download URL supplied.");
             string ext = kind == "zip" ? "zip" : data?["type"]?.ToString()?.ToLowerInvariant() ?? "bin";
-            if (!new[] {"zip","nsp","nsz","xci","xcz"}.Contains(ext)) throw new Exception("Unsupported file type.");
+            if (!new[] {"zip","nsp","nsz","xci","xcz","nup","nx"}.Contains(ext)) throw new Exception("Unsupported file type.");
             long expected = kind == "zip" ? 0 : data?["size"]?.GetValue<long>() ?? 0;
-            var dir = Path.GetFullPath(folder.Text);
+            var dir = DestinationFolder(Platform(g));
             Directory.CreateDirectory(dir);
             var name = SafeName(g.Name);
             if (name.Length > 100) name = name[..100];
@@ -1571,6 +1911,7 @@ sealed class MainForm : Form
             if (File.Exists(dest)) throw new Exception("Destination already exists. Move it first to avoid overwriting.");
             using var response = await Get(path, operation.Token);
             expected = response.Content.Headers.ContentLength ?? expected;
+            if (expected <= 0) progress.ShowWorking();
             EnsureFreeSpace(dir, expected);
             partial = dest + "." + Guid.NewGuid().ToString("N") + ".part";
             using var input = await response.Content.ReadAsStreamAsync(operation.Token);
@@ -1584,7 +1925,7 @@ sealed class MainForm : Form
                 if (n == 0) break;
                 await output.WriteAsync(buffer.AsMemory(0, n), operation.Token);
                 hash.AppendData(buffer, 0, n); total += n;
-                progress.Value = expected > 0 ? (int)Math.Min(100, total * 100 / expected) : 0;
+                if (expected > 0) progress.Value = (int)Math.Min(100, total * 100.0 / expected);
                 status.Text = $"{FormatSize(total)} / {(expected > 0 ? FormatSize(expected) : "unknown")} | {total / Math.Max(watch.Elapsed.TotalSeconds, .1) / 1048576:F1} MiB/s";
             }
             await output.FlushAsync(operation.Token);
@@ -1595,7 +1936,7 @@ sealed class MainForm : Form
             progress.Value = 100;
             status.Text = $"Saved {dest} | Transfer SHA-256 {digest} (no trusted source hash verified).";
         }
-        catch (Exception ex) { status.Text = operation.IsCancellationRequested ? "Cancelled." : "Download failed: " + SafeError(ex); }
+        catch (Exception ex) { progress.Value = 0; status.Text = operation.IsCancellationRequested ? "Cancelled." : "Download failed: " + SafeError(ex); }
         finally {
             if (partial != null && File.Exists(partial)) { try { File.Delete(partial); } catch { status.Text += " Partial file could not be removed."; } }
             operation.Dispose(); operation = null; Busy(false);

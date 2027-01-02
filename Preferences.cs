@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace SLMDesktopConnector;
 
-record Preferences(string? Server, string? Folder, string? Emulator, bool Dark = false, bool AutoScroll = true, bool ShowUpdates = true, bool ShowDlc = true, string Languages = "", string DownloadMode = "All files", bool RememberApi = true, bool RememberConsole = true)
+record Preferences(string? Server, string? Folder, string? Emulator, bool Dark = false, bool AutoScroll = true, string Languages = "", string DownloadMode = "All files", bool RememberApi = true, bool RememberConsole = true, string? Switch2Folder = null, string? Switch2Emulator = null, bool ShowSwitch2 = true, bool ShowSwitch1 = true)
 {
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
